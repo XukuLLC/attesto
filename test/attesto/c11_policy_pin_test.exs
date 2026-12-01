@@ -220,7 +220,8 @@ defmodule Attesto.C11PolicyPinTest do
     %{
       client_id: @client_id,
       token_delivery_mode: :poll,
-      jwks: %{"keys" => [public_jwk(jwk)]}
+      jwks: %{"keys" => [public_jwk(jwk)]},
+      request_signing_alg: "ES256"
     }
   end
 

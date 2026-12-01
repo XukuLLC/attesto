@@ -69,6 +69,34 @@ defmodule Attesto.CIBATest do
     :ok
   end
 
+  describe "valid_login_hint_token_types?/1" do
+    test "accepts a bounded duplicate-free list and an empty list" do
+      assert CIBA.valid_login_hint_token_types?([])
+
+      assert CIBA.valid_login_hint_token_types?([
+               "urn:example:email",
+               "urn:example:account-number"
+             ])
+    end
+
+    test "rejects malformed, duplicate, oversized, and control-bearing values" do
+      for invalid <- [
+            nil,
+            "urn:example:email",
+            [""],
+            [123],
+            [<<255>>],
+            ["urn:example:a" | "improper-tail"],
+            ["a", "a"],
+            ["line\nbreak"],
+            [String.duplicate("a", 129)],
+            Enum.map(1..65, &"urn:example:type:#{&1}")
+          ] do
+        refute CIBA.valid_login_hint_token_types?(invalid)
+      end
+    end
+  end
+
   defp request(overrides \\ %{}) do
     struct!(
       Request,

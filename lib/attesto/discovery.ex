@@ -116,6 +116,7 @@ defmodule Attesto.Discovery do
     backchannel_token_delivery_modes_supported
     backchannel_authentication_request_signing_alg_values_supported
     backchannel_user_code_parameter_supported
+    backchannel_endpoint_login_hint_token_types_supported
     end_session_endpoint
     backchannel_logout_supported
     backchannel_logout_session_supported
@@ -162,6 +163,9 @@ defmodule Attesto.Discovery do
       `:backchannel_authentication_request_signing_alg_values_supported`,
       `:backchannel_user_code_parameter_supported` (CIBA Core §4) - the CIBA
       endpoint and capability advertisement; included only if given.
+    * `:backchannel_endpoint_login_hint_token_types_supported` (FAPI-CIBA
+      Draft 04 §4.3) - the ecosystem-specific `login_hint_token` types accepted
+      by the backchannel authentication endpoint; included only if given.
 
   The accepted host fields are the RFC 8414 §2 allowlist in
   `@host_fields`; the enumeration above is illustrative. Any other opt key

@@ -175,7 +175,7 @@ defmodule Attesto.CIBA.RequestTest do
     end
   end
 
-  describe "binding_message (§7.1 / FAPI-CIBA §5.2.2)" do
+  describe "binding_message (§7.1 / FAPI-CIBA Draft 04 §4.1.1)" do
     test "carries a displayable message" do
       assert {:ok, %Request{binding_message: "S24R"}} =
                Request.validate(client(), params(%{"binding_message" => "S24R"}))
@@ -258,7 +258,7 @@ defmodule Attesto.CIBA.RequestTest do
     end
   end
 
-  # ----- signed authentication requests (§7.1.1 / FAPI-CIBA §5.2.2) -----
+  # ----- signed authentication requests (§7.1.1 / FAPI-CIBA Draft 04 §4.1.1) -----
 
   defp ec_key, do: JOSE.JWK.generate_key({:ec, "P-256"})
 
@@ -291,7 +291,7 @@ defmodule Attesto.CIBA.RequestTest do
 
   defp signing_client(jwk, overrides \\ %{}, alg \\ "ES256") do
     trusted = public_jwk(jwk, %{"alg" => alg})
-    client(Map.merge(%{jwks: %{"keys" => [trusted]}}, overrides))
+    client(Map.merge(%{jwks: %{"keys" => [trusted]}, request_signing_alg: alg}, overrides))
   end
 
   defp signed_opts, do: [issuer: @issuer]
@@ -396,7 +396,12 @@ defmodule Attesto.CIBA.RequestTest do
     test "alg confusion: an RS256-signed request is rejected by the FAPI default allowlist" do
       key = JOSE.JWK.generate_key({:rsa, 2048})
       jwt = signed_request(key, %{}, %{"alg" => "RS256", "kid" => JOSE.JWK.thumbprint(key)})
-      client = client(%{jwks: %{"keys" => [public_jwk(key, %{"alg" => "RS256"})]}})
+
+      client =
+        client(%{
+          jwks: %{"keys" => [public_jwk(key, %{"alg" => "RS256"})]},
+          request_signing_alg: "RS256"
+        })
 
       assert {:error, :invalid_request} = Request.validate(client, %{"request" => jwt}, signed_opts())
     end
@@ -439,6 +444,29 @@ defmodule Attesto.CIBA.RequestTest do
       assert {:ok, _request} =
                Request.validate(
                  signing_client(key, %{request_signing_alg: "ES256"}),
+                 %{"request" => jwt},
+                 signed_opts()
+               )
+    end
+
+    test "registered signing metadata forbids an unsigned downgrade" do
+      key = ec_key()
+
+      assert {:error, :invalid_request} =
+               Request.validate(
+                 signing_client(key),
+                 params(),
+                 signed_opts()
+               )
+    end
+
+    test "a signed request requires a registered signing algorithm" do
+      key = ec_key()
+      jwt = signed_request(key)
+
+      assert {:error, :invalid_request} =
+               Request.validate(
+                 signing_client(key, %{request_signing_alg: nil}),
                  %{"request" => jwt},
                  signed_opts()
                )
@@ -525,7 +553,7 @@ defmodule Attesto.CIBA.RequestTest do
       expired = signed_request(key, %{"nbf" => now - 600, "exp" => now - 300})
       assert {:error, :invalid_request} = Request.validate(signing_client(key), %{"request" => expired}, signed_opts())
 
-      # FAPI-CIBA §5.2.2: lifetime over 60 minutes.
+      # FAPI-CIBA Draft 04 §4.1.1: lifetime over 60 minutes.
       long = signed_request(key, %{"exp" => now + 3601})
       assert {:error, :invalid_request} = Request.validate(signing_client(key), %{"request" => long}, signed_opts())
 
@@ -620,7 +648,7 @@ defmodule Attesto.CIBA.RequestTest do
     end
   end
 
-  describe "require_signed_request (FAPI-CIBA §5.2.2)" do
+  describe "require_signed_request (FAPI-CIBA Draft 04 §4.1.1)" do
     test "rejects a plain-parameter request when signing is required" do
       assert {:error, :invalid_request} = Request.validate(client(), params(), require_signed_request: true)
     end

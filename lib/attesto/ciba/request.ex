@@ -18,7 +18,7 @@ defmodule Attesto.CIBA.Request do
   (`missing_user_code`, `invalid_user_code`) happen in the host between
   `validate/3` and `Attesto.CIBA.issue/4`.
 
-  ## Signed authentication requests (§7.1.1, FAPI-CIBA §5.2.2)
+  ## Signed authentication requests (§7.1.1, FAPI-CIBA Draft 04 §4.1.1)
 
   When `params` carries a `request` JWT it MUST be the only authentication
   request parameter - the spec forbids parameters outside the JWT, so any
@@ -27,10 +27,12 @@ defmodule Attesto.CIBA.Request do
   strips them before calling `validate/3`.) The JWT is verified with the
   client's registered JWKS and must carry `iss` (the `client_id`), `aud` (the
   OP's Issuer Identifier, passed as `:issuer`), `exp`, `iat`, `nbf`, and
-  `jti` - all REQUIRED by §7.1.1. FAPI-CIBA additionally requires that ALL
-  requests be signed (`require_signed_request: true`) and bounds the
-  `nbf`→`exp` lifetime to 60 minutes (the `:max_request_lifetime_seconds`
-  default).
+  `jti` - all REQUIRED by §7.1.1. FAPI-CIBA Draft 04 requires authorization
+  servers to support unsigned requests. With FAPI 1.0 they also support signed
+  requests and bound the `nbf`→`exp` lifetime to 60 minutes. A separate
+  deployment profile may still require every request to be signed by setting
+  `require_signed_request: true`; the
+  `:max_request_lifetime_seconds` default remains 60 minutes.
 
   The JOSE `typ` header is optional. When present, the verifier accepts the
   generic `JWT` media type and `oauth-authz-req+jwt`, including their
@@ -44,7 +46,7 @@ defmodule Attesto.CIBA.Request do
   may be a string or a number. RFC 8707's `resource` extension may be either a
   single string or a non-empty JSON array of strings.
 
-  ## Replay defense (FAPI-CIBA §5.2.2)
+  ## Replay defense (FAPI-CIBA Draft 04 §4.1.1)
 
   A verified signed request exposes its `jti` and `exp` on the returned struct
   as `request_jti` / `request_exp` (both `nil` for an unsigned request). The
@@ -93,8 +95,8 @@ defmodule Attesto.CIBA.Request do
   @default_binding_message_max_length 128
   @default_user_code_max_length 64
 
-  # FAPI-CIBA §5.2.2: the signed authentication request's nbf/exp lifetime
-  # must not exceed 60 minutes.
+  # FAPI-CIBA Draft 04 §4.1.1: a signed FAPI 1.0 authentication request's
+  # nbf/exp lifetime must not exceed 60 minutes.
   @default_max_request_lifetime_seconds 3600
 
   @enforce_keys [:client_id, :delivery_mode, :hint, :scope]
@@ -146,8 +148,9 @@ defmodule Attesto.CIBA.Request do
     * `:jwks` - the client's registered public keys, required to accept a
       signed authentication request.
     * `:request_signing_alg` - the registered
-      `backchannel_authentication_request_signing_alg`; when set, a signed
-      request must use exactly this algorithm.
+      `backchannel_authentication_request_signing_alg`; when set, the client
+      must send a signed request using exactly this algorithm. When absent,
+      the client must not send a signed request (CIBA Core §4).
     * `:user_code_parameter` - the registered
       `backchannel_user_code_parameter` (default `false`).
   """
@@ -177,7 +180,9 @@ defmodule Attesto.CIBA.Request do
     * `:issuer` - the OP's Issuer Identifier, the required `aud` of a signed
       authentication request. Required to accept signed requests.
     * `:require_signed_request` - when `true`, reject a plain-parameter
-      request (FAPI-CIBA §5.2.2 requires signed requests). Default `false`.
+      request. FAPI-CIBA Draft 04 requires authorization servers to support
+      unsigned requests unless another FAPI 2.0 profile requires signatures,
+      so the default is `false`.
     * `:accepted_algs` - JOSE algorithms acceptable for signed requests.
       Defaults to `Attesto.SigningAlg.default_client_algs/0`, including legacy
       EdDSA only over Ed25519 and RFC 9864 Ed25519, never Ed448. An empty list
@@ -190,7 +195,7 @@ defmodule Attesto.CIBA.Request do
       these gates; an empty list always denies all algorithms.
     * `:max_request_lifetime_seconds` - bound on a signed request's
       `nbf`→`exp` lifetime. Default `#{@default_max_request_lifetime_seconds}`
-      (FAPI-CIBA §5.2.2's 60 minutes).
+      (FAPI-CIBA Draft 04 §4.1.1's 60 minutes for signed FAPI 1.0 requests).
     * `:user_code_supported` - whether this OP advertises
       `backchannel_user_code_parameter_supported`. A `user_code` sent when the
       OP or the client's registration does not support it is rejected.
@@ -199,7 +204,8 @@ defmodule Attesto.CIBA.Request do
       graphemes. Default `#{@default_binding_message_max_length}`.
     * `:require_binding_message` - when `true`, a request without a
       `binding_message` is rejected with `invalid_binding_message` (FAPI-CIBA
-      §5.2.2 requires one when no other unique authorization context exists).
+      Draft 04 §4.1.1 requires one when no other unique authorization context
+      exists).
       Default `false`.
     * `:min_client_notification_token_length` - entropy floor for ping/push
       `client_notification_token`s, as a length lower bound. Default
@@ -310,8 +316,10 @@ defmodule Attesto.CIBA.Request do
     end
   end
 
-  defp unwrap_signed_request(_client, params, opts) do
-    if Keyword.get(opts, :require_signed_request, false) == true,
+  defp unwrap_signed_request(client, params, opts) do
+    registered_alg = Map.get(client, :request_signing_alg)
+
+    if Keyword.get(opts, :require_signed_request, false) == true or not is_nil(registered_alg),
       do: {:error, :invalid_request},
       else: {:ok, params, %{signed?: false, jti: nil, exp: nil}}
   end
@@ -333,7 +341,9 @@ defmodule Attesto.CIBA.Request do
     end
   end
 
-  defp registered_request_alg(nil, accepted), do: {:ok, accepted}
+  # CIBA Core §4: without registered signing-alg metadata, the client does not
+  # send signed authentication requests.
+  defp registered_request_alg(nil, _accepted), do: {:error, :invalid_request}
 
   defp registered_request_alg(alg, accepted) when is_binary(alg),
     do: if(alg in accepted, do: {:ok, [alg]}, else: {:error, :invalid_request})
@@ -461,7 +471,7 @@ defmodule Attesto.CIBA.Request do
   # not carried; a value a poll client sends anyway is ignored.
   defp validate_notification_token(_mode, _params, _opts), do: {:ok, nil}
 
-  # ----- binding_message (§7.1, FAPI-CIBA §5.2.2) -----
+  # ----- binding_message (§7.1, FAPI-CIBA Draft 04 §4.1.1) -----
 
   defp validate_binding_message(params, opts) do
     max_length = Keyword.get(opts, :binding_message_max_length, @default_binding_message_max_length)

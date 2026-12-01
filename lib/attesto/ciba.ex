@@ -39,7 +39,7 @@ defmodule Attesto.CIBA do
   frozen into the record at issue time (§10.2: a ping client that polls "must
   be treated as if it had been registered to use the Poll mode"). Push mode is
   accepted at validation for completeness - the token response would be
-  delivered by the host over its own transport - but **FAPI-CIBA §5.2.1
+  delivered by the host over its own transport - but **FAPI-CIBA Draft 04 §4.1.1
   forbids push mode**; a FAPI deployment simply never registers a push client.
   """
 
@@ -54,11 +54,42 @@ defmodule Attesto.CIBA do
   # the recommendation). 32 bytes = 256 bits, matching Attesto.Secret's
   # default; base64url output stays inside the §7.3 A-Za-z0-9 . - _ charset.
   @auth_req_id_bytes 32
+  @max_login_hint_token_types 64
+  @max_login_hint_token_type_bytes 128
 
   # §7.3: auth_req_id values are limited to A-Z a-z 0-9 . - _ . Presented
   # values are charset/length-validated fail-closed BEFORE any store lookup,
   # the same discipline as Attesto.DeviceCode.normalize_user_code/2.
   @auth_req_id_pattern ~r/\A[A-Za-z0-9._-]{16,1024}\z/
+
+  @doc """
+  Validate FAPI-CIBA Draft 04 login-hint-token type metadata.
+
+  The draft defines the values as ecosystem-specific strings without size
+  limits. Attesto accepts at most #{@max_login_hint_token_types} distinct,
+  non-empty, control-free UTF-8 values of at most
+  #{@max_login_hint_token_type_bytes} bytes each, bounding both trusted server
+  configuration and untrusted dynamic-registration input consistently.
+  """
+  @spec valid_login_hint_token_types?(term()) :: boolean()
+  def valid_login_hint_token_types?(types) when is_list(types) do
+    list_within_limit?(types, @max_login_hint_token_types) and
+      Enum.uniq(types) == types and
+      Enum.all?(types, &valid_login_hint_token_type?/1)
+  end
+
+  def valid_login_hint_token_types?(_types), do: false
+
+  defp valid_login_hint_token_type?(value) do
+    is_binary(value) and value != "" and
+      byte_size(value) <= @max_login_hint_token_type_bytes and
+      Claims.no_terminal_controls?(value)
+  end
+
+  defp list_within_limit?([], _remaining), do: true
+  defp list_within_limit?([_value | rest], remaining) when remaining > 0, do: list_within_limit?(rest, remaining - 1)
+
+  defp list_within_limit?(_values, _remaining), do: false
 
   # FAPI-CIBA guidance favours a short authentication-request lifetime; 120s
   # accommodates a human approving on a second device without leaving a long
@@ -292,7 +323,7 @@ defmodule Attesto.CIBA do
   `approval` carries `:subject` (required - and it MUST be the same end-user
   the request was issued for; approving as anyone else fails with
   `:subject_mismatch`, fail-closed), and optionally `:acr` (the satisfied
-  Authentication Context Class Reference; FAPI-CIBA §5.2.2 requires returning
+  Authentication Context Class Reference; FAPI-CIBA Draft 04 §4.1.1 requires returning
   `acr` when the client requested one), `:scope` (what the user actually
   granted), a lossless, string-keyed I-JSON `:claims` object (persisted claim
   numbers are exact-range integers, not floats), and `:auth_time` (unix

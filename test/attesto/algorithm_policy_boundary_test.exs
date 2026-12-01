@@ -268,7 +268,14 @@ defmodule Attesto.AlgorithmPolicyBoundaryTest do
       })
 
     jwt = signed(context.signer, context.alg, claims)
-    client = %{client_id: @client, token_delivery_mode: :poll, jwks: trusted(context)}
+
+    client = %{
+      client_id: @client,
+      token_delivery_mode: :poll,
+      jwks: trusted(context),
+      request_signing_alg: context.alg
+    }
+
     CibaRequest.validate(client, %{"request" => jwt}, [issuer: @issuer, now: @now] ++ opts)
   end
 

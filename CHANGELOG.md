@@ -6,6 +6,30 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [2.33.0] - 2026-12-01
+
+### Added
+
+- `Attesto.Discovery.metadata/2` accepts
+  `:backchannel_endpoint_login_hint_token_types_supported` for the FAPI-CIBA
+  Draft 04 authorization-server metadata field.
+- `Attesto.CIBA.valid_login_hint_token_types?/1` applies the same bounded,
+  control-free validation to server configuration and dynamic-registration
+  metadata.
+
+### Changed
+
+- CIBA request documentation follows FAPI-CIBA Draft 04: authorization
+  servers support unsigned requests by default, FAPI 1.0 deployments also
+  support signed requests, and a stricter deployment profile may still set
+  `require_signed_request: true`. Core behavior was already correct and keeps
+  its `false` default.
+- CIBA enforces the client's registered
+  `backchannel_authentication_request_signing_alg` in both directions: a
+  registered algorithm requires a signed request, and a signed request
+  requires a registered algorithm. This prevents a client-specific signing
+  policy from silently falling back to unsigned parameters.
+
 ## [2.32.0] - 2026-11-26
 
 ### Added

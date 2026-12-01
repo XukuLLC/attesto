@@ -152,13 +152,15 @@ defmodule Attesto.DiscoveryTest do
           backchannel_authentication_endpoint: "https://auth.example.com/bc-authorize",
           backchannel_token_delivery_modes_supported: ["poll", "ping"],
           backchannel_authentication_request_signing_alg_values_supported: ["PS256", "ES256"],
-          backchannel_user_code_parameter_supported: false
+          backchannel_user_code_parameter_supported: false,
+          backchannel_endpoint_login_hint_token_types_supported: ["urn:example:login-hint-token"]
         )
 
       assert meta["backchannel_authentication_endpoint"] == "https://auth.example.com/bc-authorize"
       assert meta["backchannel_token_delivery_modes_supported"] == ["poll", "ping"]
       assert meta["backchannel_authentication_request_signing_alg_values_supported"] == ["PS256", "ES256"]
       assert meta["backchannel_user_code_parameter_supported"] == false
+      assert meta["backchannel_endpoint_login_hint_token_types_supported"] == ["urn:example:login-hint-token"]
     end
 
     test "omits the CIBA metadata when not supplied" do
@@ -167,6 +169,7 @@ defmodule Attesto.DiscoveryTest do
       refute Map.has_key?(meta, "backchannel_token_delivery_modes_supported")
       refute Map.has_key?(meta, "backchannel_authentication_request_signing_alg_values_supported")
       refute Map.has_key?(meta, "backchannel_user_code_parameter_supported")
+      refute Map.has_key?(meta, "backchannel_endpoint_login_hint_token_types_supported")
     end
 
     test "advertises the front-channel logout and session-management metadata when supplied" do
