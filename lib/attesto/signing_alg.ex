@@ -23,11 +23,16 @@ defmodule Attesto.SigningAlg do
           | {:xof, :shake256, pos_integer(), pos_integer()}
 
   @allowed ~w(RS256 PS256 ES256 ES384 ES512 EdDSA Ed25519 Ed448)
-  @verification_algs @allowed ++ ~w(RS384 RS512 PS384 PS512 HS256 HS384 HS512 ES256K)
+  @post_quantum_algs ~w(ML-DSA-44 ML-DSA-65 ML-DSA-87)
+  @verification_algs @allowed ++ @post_quantum_algs ++ ~w(RS384 RS512 PS384 PS512 HS256 HS384 HS512 ES256K)
 
-  @doc "Algorithms Attesto can sign/verify when backed by a matching key."
+  @doc "Classical algorithms Attesto enables by default when backed by a matching key."
   @spec allowed() :: [alg()]
   def allowed, do: @allowed
+
+  @doc "RFC 9964 algorithms available only through an explicit post-quantum policy opt-in."
+  @spec post_quantum_algs() :: [alg()]
+  def post_quantum_algs, do: @post_quantum_algs
 
   @fapi_algs ~w(PS256 ES256 EdDSA Ed25519)
   @fapi_min_rsa_modulus_bits 2048
@@ -81,7 +86,7 @@ defmodule Attesto.SigningAlg do
   def valid_verification_algorithms?(_algs), do: false
 
   @doc false
-  @spec verification_algs(alg(), JOSE.JWK.t()) :: [alg()]
+  @spec verification_algs(alg(), JOSE.JWK.t() | map()) :: [alg()]
   def verification_algs(alg, %JOSE.JWK{keys: :undefined} = jwk) when alg in ["EdDSA", "Ed25519", "Ed448"] do
     case public_fields(jwk) do
       %{"kty" => "OKP", "crv" => "Ed25519"} when alg in ["EdDSA", "Ed25519"] ->
@@ -128,8 +133,18 @@ defmodule Attesto.SigningAlg do
   This is the key-preserving counterpart to for_key/3; callers that already
   loaded a PEM can derive its algorithm without parsing the PEM a second time.
   """
-  @spec for_jwk(module(), JOSE.JWK.t(), keyword()) :: alg()
-  def for_jwk(keystore, %JOSE.JWK{} = jwk, opts \\ []) when is_atom(keystore) and is_list(opts) do
+  @spec for_jwk(module(), JOSE.JWK.t() | map(), keyword()) :: alg()
+  def for_jwk(keystore, jwk, opts \\ [])
+
+  def for_jwk(keystore, %JOSE.JWK{} = jwk, opts) when is_atom(keystore) and is_list(opts) do
+    do_for_jwk(keystore, jwk, opts)
+  end
+
+  def for_jwk(keystore, %{"kty" => "AKP"} = jwk, opts) when is_atom(keystore) and is_list(opts) do
+    do_for_jwk(keystore, jwk, opts)
+  end
+
+  defp do_for_jwk(keystore, jwk, opts) do
     {:ok, kid} = Thumbprint.of_jwk(jwk)
 
     key_algs(keystore)
@@ -148,9 +163,9 @@ defmodule Attesto.SigningAlg do
   algorithms are likewise checked against their key type and curve so trusted
   metadata cannot relabel a key with an incompatible algorithm.
   """
-  @spec validate_for_key!(term(), JOSE.JWK.t()) :: alg()
-  def validate_for_key!(alg, %JOSE.JWK{} = jwk) do
-    alg = validate!(alg)
+  @spec validate_for_key!(term(), JOSE.JWK.t() | map()) :: alg()
+  def validate_for_key!(alg, jwk) when is_struct(jwk, JOSE.JWK) or is_map(jwk) do
+    alg = validate_key_algorithm!(alg)
     fields = public_fields(jwk)
 
     if compatible?(alg, fields) do
@@ -167,12 +182,15 @@ defmodule Attesto.SigningAlg do
 
   The result follows `allowed/0` order. RSA keys support RS256 and PS256;
   Edwards keys include both the legacy EdDSA name and their explicit RFC 9864
-  algorithm name. Unsupported key types or curves return an empty list.
+  algorithm name. Unsupported key types or curves return an empty list. Pass
+  `post_quantum: true` to include the compatible RFC 9964 ML-DSA algorithm for
+  an AKP key; the default remains classical.
   """
-  @spec compatible_algs(JOSE.JWK.t()) :: [alg()]
-  def compatible_algs(%JOSE.JWK{} = jwk) do
+  @spec compatible_algs(JOSE.JWK.t() | map(), keyword()) :: [alg()]
+  def compatible_algs(jwk, opts \\ []) when (is_struct(jwk, JOSE.JWK) or is_map(jwk)) and is_list(opts) do
     fields = public_fields(jwk)
-    Enum.filter(@allowed, &compatible?(&1, fields))
+    algorithms = if Keyword.get(opts, :post_quantum, false) == true, do: @allowed ++ @post_quantum_algs, else: @allowed
+    Enum.filter(algorithms, &compatible?(&1, fields))
   rescue
     _error -> []
   catch
@@ -187,8 +205,8 @@ defmodule Attesto.SigningAlg do
   remain available to callers that explicitly select a non-FAPI algorithm
   policy.
   """
-  @spec fapi_compatible?(term(), JOSE.JWK.t()) :: boolean()
-  def fapi_compatible?(alg, %JOSE.JWK{} = jwk) do
+  @spec fapi_compatible?(term(), JOSE.JWK.t() | map()) :: boolean()
+  def fapi_compatible?(alg, jwk) when is_struct(jwk, JOSE.JWK) or is_map(jwk) do
     alg = validate_for_key!(alg, jwk)
     fields = public_fields(jwk)
 
@@ -297,11 +315,21 @@ defmodule Attesto.SigningAlg do
   @deprecated "EdDSA is curve-dependent; use oidc_hash_profile/2 or oidc_hash/3"
   @spec hash_alg(alg()) :: :sha256 | :sha384 | :sha512
   def hash_alg(alg) do
-    case validate!(alg) do
-      alg when alg in ~w(RS256 PS256 ES256) -> :sha256
-      "ES384" -> :sha384
-      alg when alg in ~w(ES512 EdDSA Ed25519) -> :sha512
-      "Ed448" -> raise ArgumentError, "Ed448 uses SHAKE256; use oidc_hash_profile/2 or oidc_hash/3"
+    case validate_key_algorithm!(alg) do
+      alg when alg in ~w(RS256 PS256 ES256) ->
+        :sha256
+
+      "ES384" ->
+        :sha384
+
+      alg when alg in ~w(ES512 EdDSA Ed25519) ->
+        :sha512
+
+      "Ed448" ->
+        raise ArgumentError, "Ed448 uses SHAKE256; use oidc_hash_profile/2 or oidc_hash/3"
+
+      alg when alg in ~w(ML-DSA-44 ML-DSA-65 ML-DSA-87) ->
+        raise ArgumentError, "#{alg} has no OIDC hash-claim profile"
     end
   end
 
@@ -315,17 +343,27 @@ defmodule Attesto.SigningAlg do
   @deprecated "EdDSA is curve-dependent; use oidc_hash_profile/2 or oidc_hash/3"
   @spec hash_half_bytes(alg()) :: pos_integer()
   def hash_half_bytes(alg) do
-    case validate!(alg) do
-      alg when alg in ~w(RS256 PS256 ES256) -> 16
-      "ES384" -> 24
-      alg when alg in ~w(ES512 EdDSA Ed25519) -> 32
-      "Ed448" -> raise ArgumentError, "Ed448 uses SHAKE256; use oidc_hash_profile/2 or oidc_hash/3"
+    case validate_key_algorithm!(alg) do
+      alg when alg in ~w(RS256 PS256 ES256) ->
+        16
+
+      "ES384" ->
+        24
+
+      alg when alg in ~w(ES512 EdDSA Ed25519) ->
+        32
+
+      "Ed448" ->
+        raise ArgumentError, "Ed448 uses SHAKE256; use oidc_hash_profile/2 or oidc_hash/3"
+
+      alg when alg in ~w(ML-DSA-44 ML-DSA-65 ML-DSA-87) ->
+        raise ArgumentError, "#{alg} has no OIDC hash-claim profile"
     end
   end
 
   @doc false
-  @spec validate_verification_for_key!(term(), JOSE.JWK.t()) :: alg()
-  def validate_verification_for_key!(alg, %JOSE.JWK{} = jwk) do
+  @spec validate_verification_for_key!(term(), JOSE.JWK.t() | map()) :: alg()
+  def validate_verification_for_key!(alg, jwk) when is_struct(jwk, JOSE.JWK) or is_map(jwk) do
     if alg not in @verification_algs do
       raise ArgumentError, "unsupported verification algorithm #{inspect(alg)}"
     end
@@ -348,8 +386,8 @@ defmodule Attesto.SigningAlg do
   `{:xof, :shake256, output_bytes, half_bytes}`, making both SHAKE256 lengths
   explicit and avoiding the ambiguity of the keyless legacy helpers.
   """
-  @spec oidc_hash_profile(alg(), JOSE.JWK.t()) :: oidc_hash_profile()
-  def oidc_hash_profile(alg, %JOSE.JWK{} = jwk) do
+  @spec oidc_hash_profile(alg(), JOSE.JWK.t() | map()) :: oidc_hash_profile()
+  def oidc_hash_profile(alg, jwk) when is_struct(jwk, JOSE.JWK) or is_map(jwk) do
     do_oidc_hash_profile(validate_for_key!(alg, jwk), public_fields(jwk))
   end
 
@@ -362,8 +400,8 @@ defmodule Attesto.SigningAlg do
   for Ed448. SHAKE256 is invoked through JOSE's configured SHA3 module,
   preserving the application's chosen pure-Erlang, NIF, or driver backend.
   """
-  @spec oidc_hash(binary(), alg(), JOSE.JWK.t()) :: String.t()
-  def oidc_hash(value, alg, %JOSE.JWK{} = jwk) when is_binary(value) do
+  @spec oidc_hash(binary(), alg(), JOSE.JWK.t() | map()) :: String.t()
+  def oidc_hash(value, alg, jwk) when is_binary(value) and (is_struct(jwk, JOSE.JWK) or is_map(jwk)) do
     profile = oidc_hash_profile(alg, jwk)
 
     profile
@@ -380,6 +418,18 @@ defmodule Attesto.SigningAlg do
     raise ArgumentError,
           "unsupported signing algorithm #{inspect(alg)}; expected one of #{Enum.join(@allowed, ", ")}"
   end
+
+  @doc false
+  @spec validate_post_quantum!(term()) :: alg()
+  def validate_post_quantum!(alg) when alg in @post_quantum_algs, do: alg
+
+  def validate_post_quantum!(alg) do
+    raise ArgumentError,
+          "unsupported post-quantum signing algorithm #{inspect(alg)}; expected one of #{Enum.join(@post_quantum_algs, ", ")}"
+  end
+
+  defp validate_key_algorithm!(alg) when alg in @post_quantum_algs, do: validate_post_quantum!(alg)
+  defp validate_key_algorithm!(alg), do: validate!(alg)
 
   defp key_algs(keystore) do
     if exports?(keystore, :key_algs, 0) do
@@ -419,6 +469,8 @@ defmodule Attesto.SigningAlg do
     Attesto.Key.public_map(jwk)
   end
 
+  defp public_fields(%{"kty" => "AKP"} = jwk), do: Attesto.Key.public_map(jwk)
+
   # JOSE does not terminate when asked for the public form of a JWK Set.
   defp public_fields(_jwk) do
     raise ArgumentError, "unsupported signing key; expected one JWK, not a JWK Set"
@@ -429,10 +481,11 @@ defmodule Attesto.SigningAlg do
   defp infer_from_fields(%{"kty" => "EC", "crv" => "P-384"}), do: "ES384"
   defp infer_from_fields(%{"kty" => "EC", "crv" => "P-521"}), do: "ES512"
   defp infer_from_fields(%{"kty" => "OKP", "crv" => crv}) when crv in ["Ed25519", "Ed448"], do: crv
+  defp infer_from_fields(%{"kty" => "AKP", "alg" => alg}) when alg in ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"], do: alg
 
   defp infer_from_fields(%{"kty" => kty} = fields) do
     raise ArgumentError,
-          "unsupported signing key type #{inspect(kty)}#{curve_suffix(fields)}; expected RSA, EC P-256/P-384/P-521, or OKP Ed25519/Ed448"
+          "unsupported signing key type #{inspect(kty)}#{curve_suffix(fields)}; expected RSA, EC P-256/P-384/P-521, OKP Ed25519/Ed448, or an RFC 9964 AKP key"
   end
 
   defp infer_from_fields(_fields) do
@@ -449,6 +502,7 @@ defmodule Attesto.SigningAlg do
   defp compatible?("EdDSA", %{"kty" => "OKP", "crv" => crv}) when crv in ["Ed25519", "Ed448"], do: true
   defp compatible?("Ed25519", %{"kty" => "OKP", "crv" => "Ed25519"}), do: true
   defp compatible?("Ed448", %{"kty" => "OKP", "crv" => "Ed448"}), do: true
+  defp compatible?(alg, %{"kty" => "AKP", "alg" => alg}) when alg in ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"], do: true
   defp compatible?(_alg, _fields), do: false
 
   defp verification_compatible?(alg, %{"kty" => "RSA"}) when alg in ~w(RS256 RS384 RS512 PS256 PS384 PS512), do: true
@@ -484,6 +538,10 @@ defmodule Attesto.SigningAlg do
   defp do_oidc_hash_profile("EdDSA", %{"kty" => "OKP", "crv" => "Ed448"}), do: {:xof, :shake256, 114, 57}
   defp do_oidc_hash_profile("Ed25519", _fields), do: {:fixed, :sha512, 32}
   defp do_oidc_hash_profile("Ed448", _fields), do: {:xof, :shake256, 114, 57}
+
+  defp do_oidc_hash_profile(alg, _fields) when alg in @post_quantum_algs do
+    raise ArgumentError, "#{alg} has no OIDC hash-claim profile"
+  end
 
   defp profile_half_bytes({:fixed, _algorithm, half_bytes}), do: half_bytes
   defp profile_half_bytes({:xof, _algorithm, _output_bytes, half_bytes}), do: half_bytes

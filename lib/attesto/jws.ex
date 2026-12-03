@@ -1,7 +1,7 @@
 defmodule Attesto.JWS do
   @moduledoc false
 
-  alias Attesto.{Key, Signer, SigningAlg, StrictJSON, Thumbprint}
+  alias Attesto.{Key, MLDSA, Signer, SigningAlg, StrictJSON, Thumbprint}
 
   # Compact JOSE values arrive before authentication at several protocol
   # endpoints. Bound the encoded input before splitting or decoding it so one
@@ -35,12 +35,12 @@ defmodule Attesto.JWS do
           signature_segment: binary()
         }
 
-  @type verification_candidate :: {term(), binary(), JOSE.JWK.t()}
+  @type verification_candidate :: {term(), binary(), JOSE.JWK.t() | map()}
 
   @type signing_context :: %{
           optional(:pem) => binary(),
           signer: module(),
-          jwk: JOSE.JWK.t(),
+          jwk: JOSE.JWK.t() | map(),
           alg: binary(),
           kid: binary()
         }
@@ -244,7 +244,12 @@ defmodule Attesto.JWS do
       bounds the choice. `verify_trusted/4` sets it from the protected header.
     * `:kid` narrows the result after conversion and algorithm filtering.
     * `:accepted_algs` filters algorithms; an explicit empty list denies all.
-      Omitting the option leaves algorithms unrestricted at this low-level API.
+      Omitting the option leaves classical algorithms unrestricted at this
+      low-level API but rejects RFC 9964 algorithms. Listing a specific ML-DSA
+      algorithm is an explicit opt-in.
+    * `:post_quantum` permits all runtime-supported RFC 9964 algorithms when
+      `true`. It defaults to `false`; a narrower `:accepted_algs` list is
+      preferred when the caller knows the intended parameter set.
     * `:fapi?` applies `SigningAlg.fapi_compatible?/2` after algorithm
       filtering.
     * `:min_rsa_bits` raises the 2048-bit minimum for RSA candidates
@@ -339,8 +344,10 @@ defmodule Attesto.JWS do
   `:claims_map?` treats a successful JOSE result with non-map claims as a
   malformed result when set.
   `:return_key?` optionally includes the successful candidate in the result.
-  `:accepted_algs` and `:fapi?` also filter supplied candidates; an explicit
-  empty algorithm list denies all, including manually constructed candidates.
+  `:accepted_algs`, `:fapi?`, and `:post_quantum` also filter supplied
+  candidates; an explicit empty algorithm list denies all, including manually
+  constructed candidates. RFC 9964 algorithms require either an explicit
+  entry in `:accepted_algs` or `post_quantum: true`.
   """
   @spec verify_strict(binary(), [verification_candidate()], keyword()) ::
           {:ok, map()} | {:ok, map(), verification_candidate()} | {:error, atom()}
@@ -375,7 +382,8 @@ defmodule Attesto.JWS do
         {:ok, algs} -> SigningAlg.valid_verification_algorithms?(algs)
       end
 
-    accepted? and is_boolean(Keyword.get(opts, :fapi?, false))
+    accepted? and is_boolean(Keyword.get(opts, :fapi?, false)) and
+      is_boolean(Keyword.get(opts, :post_quantum, false))
   end
 
   # Split at most twice, then scan the final segment for one extra separator.
@@ -499,6 +507,33 @@ defmodule Attesto.JWS do
   defp verify_allowed_candidate(candidate, acc, jwt, claims, opts) do
     allowed_algs = allowed_verification_algs(candidate, opts)
 
+    verify_allowed_candidate(candidate, acc, jwt, claims, opts, allowed_algs)
+  end
+
+  defp verify_allowed_candidate(
+         {_kid, alg, %{"kty" => "AKP", "alg" => alg} = jwk} = candidate,
+         acc,
+         jwt,
+         claims,
+         opts,
+         allowed_algs
+       ) do
+    decode_opts = [canonical: Keyword.get(opts, :canonical, true)]
+
+    with true <- alg in allowed_algs,
+         {:ok, compact} <- decode_compact(jwt, opts),
+         {:ok, protected} <- decode64(compact.protected_segment, decode_opts),
+         {:ok, %{"alg" => ^alg}} <- decode_json_map(protected, opts),
+         {:ok, signature} <- decode64(compact.signature_segment, decode_opts),
+         signing_input = compact.protected_segment <> "." <> compact.payload_segment,
+         true <- MLDSA.verify(signing_input, signature, jwk) do
+      verified_candidate_result(claims, candidate, acc, opts)
+    else
+      _ -> {:cont, acc}
+    end
+  end
+
+  defp verify_allowed_candidate(candidate, acc, jwt, claims, opts, allowed_algs) do
     case JOSE.JWT.verify_strict(candidate_jwk(candidate), allowed_algs, jwt) do
       {true, %JOSE.JWT{}, %JOSE.JWS{}} ->
         if signature_parameters_valid?(jwt, candidate, opts),
@@ -661,9 +696,12 @@ defmodule Attesto.JWS do
   defp other_key_type?(%{"kty" => "EC", "crv" => crv}) when is_binary(crv), do: crv not in @signature_ec_curves
   defp other_key_type?(%{"kty" => "OKP", "crv" => crv}) when is_binary(crv), do: crv not in @signature_okp_curves
   defp other_key_type?(%{"kty" => kty}) when kty in ["EC", "OKP"], do: false
+  defp other_key_type?(%{"kty" => "AKP", "alg" => alg}) when is_binary(alg), do: not MLDSA.algorithm?(alg)
+  defp other_key_type?(%{"kty" => "AKP"}), do: false
   defp other_key_type?(_jwk_map), do: true
 
   defp validate_candidate!({kid, alg, %JOSE.JWK{} = jwk}) when is_binary(alg), do: {kid, alg, jwk}
+  defp validate_candidate!({kid, alg, %{"kty" => "AKP"} = jwk}) when is_binary(alg), do: {kid, alg, jwk}
 
   defp validate_candidate!(_candidate), do: raise(ArgumentError, "verification candidate must be {kid, alg, jwk}")
 
@@ -685,7 +723,7 @@ defmodule Attesto.JWS do
 
   defp alg_accepted?(alg, opts) do
     case Keyword.fetch(opts, :accepted_algs) do
-      :error -> true
+      :error -> not MLDSA.algorithm?(alg) or Keyword.get(opts, :post_quantum, false)
       {:ok, accepted_algs} when is_list(accepted_algs) -> alg in accepted_algs
       {:ok, _invalid} -> false
     end
@@ -720,6 +758,8 @@ defmodule Attesto.JWS do
   defp apply_ambiguous_kid_policy(candidates, _opts), do: candidates
 
   defp minimum_rsa_strength?(_jwk, nil), do: true
+
+  defp minimum_rsa_strength?(%{"kty" => "AKP"}, _minimum_bits), do: true
 
   defp minimum_rsa_strength?(jwk, minimum_bits) do
     case JOSE.JWK.to_public_map(jwk) do
@@ -815,8 +855,8 @@ defmodule Attesto.JWS do
     sign_with_context(context, claims, opts)
   end
 
-  defp sign_with_context(%{jwk: %JOSE.JWK{}, alg: alg, kid: kid, signer: signer} = context, claims, opts)
-       when is_map(claims) and is_list(opts) do
+  defp sign_with_context(%{jwk: jwk, alg: alg, kid: kid, signer: signer} = context, claims, opts)
+       when (is_struct(jwk, JOSE.JWK) or is_map(jwk)) and is_map(claims) and is_list(opts) do
     header = current_header(alg, kid, opts)
 
     case context do
@@ -876,7 +916,7 @@ defmodule Attesto.JWS do
   end
 
   @doc false
-  @spec sign_compact_jwk(JOSE.JWK.t(), map(), map()) :: String.t()
+  @spec sign_compact_jwk(JOSE.JWK.t() | map(), map(), map()) :: String.t()
   def sign_compact_jwk(jwk, header, claims)
 
   def sign_compact_jwk(%JOSE.JWK{} = jwk, %{"alg" => alg} = header, claims)
@@ -889,19 +929,28 @@ defmodule Attesto.JWS do
     sign_compact_with_jwk(Key.signing_jwk(jwk), header, claims)
   end
 
+  def sign_compact_jwk(%{"kty" => "AKP"} = jwk, header, claims) when is_map(header) and is_map(claims) do
+    sign_compact_with_jwk(Key.signing_jwk(jwk), header, claims)
+  end
+
   def sign_compact_jwk(_jwk, _header, _claims) do
-    raise ArgumentError, "sign_compact_jwk/3 expects a JOSE.JWK struct, a header map, and a claims map"
+    raise ArgumentError, "sign_compact_jwk/3 expects a private JWK, a header map, and a claims map"
   end
 
   defp sign_compact_with_jwk(jwk, header, claims) do
-    alg = header |> Map.fetch!("alg") |> SigningAlg.validate!()
+    alg = validate_signing_alg!(jwk, Map.fetch!(header, "alg"))
     payload = JSON.encode!(claims)
 
     case alg do
       "PS" <> _ -> sign_ps_compact(jwk, header, payload, alg)
+      "ML-DSA-" <> _ -> sign_mldsa_compact(jwk, header, payload, alg)
       _ -> sign_jose_compact(jwk, header, payload)
     end
   end
+
+  defp validate_signing_alg!(%{"kty" => "AKP", "alg" => alg}, alg), do: SigningAlg.validate_post_quantum!(alg)
+
+  defp validate_signing_alg!(_jwk, alg), do: SigningAlg.validate!(alg)
 
   defp sign_compact_with_signer(signer, public_jwk, header, claims, alg) do
     encoded_header = encode_segment(header)
@@ -929,6 +978,14 @@ defmodule Attesto.JWS do
     end
   end
 
+  defp verify_external_signature!(%{"kty" => "AKP", "alg" => alg} = public_jwk, alg, signing_input, signature, compact) do
+    if MLDSA.verify(signing_input, signature, public_jwk) do
+      compact
+    else
+      raise RuntimeError, "external signer returned a signature that does not match its public JWK and alg"
+    end
+  end
+
   defp verify_external_signature!(public_jwk, alg, _signing_input, _signature, compact) do
     case JOSE.JWS.verify_strict(public_jwk, [alg], compact) do
       {true, _payload, %JOSE.JWS{}} -> compact
@@ -943,6 +1000,23 @@ defmodule Attesto.JWS do
 
     {_protected_header, compact} = JOSE.JWS.compact(signed)
     compact
+  end
+
+  defp sign_mldsa_compact(%{"kty" => "AKP", "alg" => alg} = jwk, header, payload, alg) do
+    encoded_header = encode_segment(header)
+    encoded_payload = encode64(payload)
+    signing_input = encoded_header <> "." <> encoded_payload
+
+    case MLDSA.sign(signing_input, jwk) do
+      {:ok, signature} -> signing_input <> "." <> encode64(signature)
+      {:error, :unsupported} -> raise ArgumentError, "#{alg} is unavailable on this OTP/OpenSSL runtime"
+      {:error, :key_mismatch} -> raise ArgumentError, "AKP public and private key parameters do not match"
+      {:error, _reason} -> raise ArgumentError, "invalid private ML-DSA JWK"
+    end
+  end
+
+  defp sign_mldsa_compact(_jwk, _header, _payload, alg) do
+    raise ArgumentError, "#{alg} signing requires a matching private AKP JWK"
   end
 
   # RFC 7518 §3.5: RSASSA-PSS salt length MUST equal the hash output length.

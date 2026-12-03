@@ -49,7 +49,7 @@ defmodule Attesto.Signer do
   end
 
   @doc false
-  @spec signing_jwk!(module()) :: JOSE.JWK.t()
+  @spec signing_jwk!(module()) :: JOSE.JWK.t() | map()
   def signing_jwk!(module) when is_atom(module) do
     if !external?(module) do
       raise ArgumentError,
@@ -64,7 +64,9 @@ defmodule Attesto.Signer do
   @doc false
   @spec sign!(module(), binary(), alg()) :: binary()
   def sign!(module, signing_input, alg) when is_atom(module) and is_binary(signing_input) and is_binary(alg) do
-    SigningAlg.validate!(alg)
+    if alg in SigningAlg.post_quantum_algs(),
+      do: SigningAlg.validate_post_quantum!(alg),
+      else: SigningAlg.validate!(alg)
 
     case invoke!(module, :sign, [signing_input, alg]) do
       {:ok, signature} when is_binary(signature) and byte_size(signature) > 0 ->
@@ -112,9 +114,16 @@ defmodule Attesto.Signer do
 
   defp infer_public_alg!(jwk_map) do
     case Map.get(jwk_map, "alg") do
-      alg when is_binary(alg) -> SigningAlg.validate!(alg)
-      nil -> jwk_map |> JOSE.JWK.from_map() |> SigningAlg.infer()
-      _other -> raise ArgumentError, "signer public JWK alg must be a string"
+      alg when is_binary(alg) ->
+        if alg in SigningAlg.post_quantum_algs(),
+          do: SigningAlg.validate_post_quantum!(alg),
+          else: SigningAlg.validate!(alg)
+
+      nil ->
+        SigningAlg.infer(jwk_map)
+
+      _other ->
+        raise ArgumentError, "signer public JWK alg must be a string"
     end
   rescue
     _error ->

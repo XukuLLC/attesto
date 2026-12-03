@@ -36,3 +36,18 @@ authentication on an unsolicited `pre_shared_key` extension; fixed in OTP
 27.3.4.18, 28.5.0.7, 29.1.1). Run this package on OTP 27.3.4.19, 28.5.0.8, or
 29.1.2 or later, which also carry the October 2026 `ssl` and `inets` fixes.
 OTP 26 has received no security patches since OTP 29.0 shipped.
+
+## Post-quantum deployment posture
+
+For new deployments, prefer a fully patched OTP 29 runtime linked to OpenSSL
+3.5 or later, TLS 1.3, and the RFC 10024 `X25519MLKEM768` hybrid group with a
+tested classical fallback. This improves TLS key establishment; it does not
+upgrade certificate authentication or application-layer signatures.
+
+Use `mix attesto.crypto.audit` to inventory the effective runtime. RFC 9964
+ML-DSA support is opt-in and must not be added to the FAPI 2.0 algorithm
+allowlist. RFC 9881 certificates require an explicitly enabled trust policy and
+a capable runtime. Encrypted JOSE and wallet flows remain on their standardized
+classical algorithms; the project does not define a private ML-KEM JWE format.
+See the [post-quantum deployment guide](guides/post_quantum.md) for rollout and
+rotation guidance.

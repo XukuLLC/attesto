@@ -22,6 +22,7 @@ defmodule Attesto.JWKS do
   alias Attesto.Config
   alias Attesto.Key
   alias Attesto.SigningAlg
+  alias Attesto.Thumbprint
 
   @doc """
   Build the JWK Set from a `Attesto.Config`'s keystore.
@@ -60,6 +61,38 @@ defmodule Attesto.JWKS do
       |> Enum.uniq_by(&Map.get(&1, "kid"))
 
     %{"keys" => keys}
+  end
+
+  @doc """
+  Build a JWK Set from JWK maps or `JOSE.JWK` values.
+
+  This is the RFC 9964 publication path for AKP keys, which do not pass
+  through JOSE's PEM/JWK backend. Private members are removed, `kid` is
+  recomputed from the public key, and the declared or inferred signing
+  algorithm is retained. Duplicate public keys are de-duplicated by `kid`.
+  """
+  @spec from_keys([map() | JOSE.JWK.t()]) :: %{required(String.t()) => [map()]}
+  def from_keys(keys) when is_list(keys) do
+    public_keys =
+      keys
+      |> Enum.map(&public_jwk/1)
+      |> Enum.uniq_by(&Map.fetch!(&1, "kid"))
+
+    %{"keys" => public_keys}
+  end
+
+  defp public_jwk(key) do
+    public = Key.public_map(key)
+    validation_key = if public["kty"] == "AKP", do: public, else: JOSE.JWK.from_map(public)
+    alg = Map.get(public, "alg") || SigningAlg.infer(validation_key)
+    alg = SigningAlg.validate_for_key!(alg, validation_key)
+    {:ok, _verified_public} = Key.verification_jwk(public, alg: alg)
+    {:ok, kid} = Thumbprint.of_jwk(public)
+    Map.merge(public, %{"kid" => kid, "use" => "sig", "alg" => alg})
+  rescue
+    _error -> raise ArgumentError, "invalid JWK for publication"
+  catch
+    _kind, _reason -> raise ArgumentError, "invalid JWK for publication"
   end
 
   defp public_jwk(pem, alg) do

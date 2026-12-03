@@ -11,7 +11,7 @@ defmodule Attesto.DPoP.Proof do
   members in the protected header.
   """
 
-  alias Attesto.{DPoP, JWS, SigningAlg}
+  alias Attesto.{DPoP, JWS, Key, SigningAlg}
 
   @proof_typ "dpop+jwt"
   @max_jti_length 256
@@ -31,6 +31,7 @@ defmodule Attesto.DPoP.Proof do
           | {:kid, String.t()}
           | {:now, DateTime.t() | non_neg_integer()}
           | {:jti, String.t()}
+          | {:post_quantum, boolean()}
           | {:allow_http, boolean()}
 
   @type error ::
@@ -57,7 +58,8 @@ defmodule Attesto.DPoP.Proof do
   is omitted, the key's declared `alg` is used before falling back to key-type
   inference. An explicit algorithm cannot override a conflicting key
   declaration. The optional `:kid` follows the same precedence rule: an
-  explicit value wins, otherwise the key's declared `kid` is used.
+  explicit value wins, otherwise the key's declared `kid` is used. RFC 9964
+  AKP keys additionally require `post_quantum: true`.
   """
   @spec build(jwk(), String.t(), String.t(), [build_opt()]) ::
           {:ok, String.t()} | {:error, error()}
@@ -87,20 +89,28 @@ defmodule Attesto.DPoP.Proof do
   end
 
   @doc false
-  @spec resolve_alg(JOSE.JWK.t(), keyword()) ::
+  @spec resolve_alg(JOSE.JWK.t() | map(), keyword()) ::
           {:ok, String.t()}
           | {:error, :unsupported_alg | :unsupported_key | {:signing_failed, String.t()}}
-  def resolve_alg(%JOSE.JWK{} = jose_jwk, opts) when is_list(opts) do
-    with {:ok, declared_alg} <- declared_alg(jose_jwk) do
+  def resolve_alg(jwk, opts) when (is_struct(jwk, JOSE.JWK) or is_map(jwk)) and is_list(opts) do
+    with {:ok, declared_alg} <- declared_alg(jwk, opts) do
       case Keyword.fetch(opts, :alg) do
-        :error -> resolve_default_alg(jose_jwk, declared_alg)
-        {:ok, nil} -> resolve_default_alg(jose_jwk, declared_alg)
-        {:ok, alg} -> resolve_explicit_alg(jose_jwk, alg, declared_alg)
+        :error -> resolve_default_alg(jwk, declared_alg, opts)
+        {:ok, nil} -> resolve_default_alg(jwk, declared_alg, opts)
+        {:ok, alg} -> resolve_explicit_alg(jwk, alg, declared_alg, opts)
       end
     end
   end
 
   defp normalize_key(%JOSE.JWK{} = jwk), do: {:ok, jwk}
+
+  defp normalize_key(%{"kty" => "AKP"} = map) do
+    {:ok, Key.signing_jwk(map)}
+  rescue
+    _error -> {:error, :invalid_key}
+  catch
+    _kind, _reason -> {:error, :invalid_key}
+  end
 
   defp normalize_key(map) when is_map(map) do
     {:ok, JOSE.JWK.from_map(map)}
@@ -169,56 +179,61 @@ defmodule Attesto.DPoP.Proof do
     end
   end
 
-  defp declared_alg(jose_jwk) do
-    jose_jwk
-    |> JOSE.JWK.to_map()
-    |> elem(1)
+  defp declared_alg(jwk, opts) do
+    jwk
+    |> jwk_fields()
     |> Map.fetch("alg")
     |> case do
-      :error -> {:ok, nil}
-      {:ok, alg} when is_binary(alg) -> if alg in DPoP.allowed_algs(), do: {:ok, alg}, else: {:error, :unsupported_alg}
-      {:ok, _invalid} -> {:error, :unsupported_alg}
+      :error ->
+        {:ok, nil}
+
+      {:ok, alg} when is_binary(alg) ->
+        if alg in DPoP.allowed_algs(opts), do: {:ok, alg}, else: {:error, :unsupported_alg}
+
+      {:ok, _invalid} ->
+        {:error, :unsupported_alg}
     end
   rescue
     _error -> {:error, :unsupported_key}
   end
 
-  defp resolve_default_alg(jose_jwk, nil) do
-    alg = SigningAlg.infer(jose_jwk)
+  defp resolve_default_alg(jwk, nil, opts) do
+    alg = SigningAlg.infer(jwk)
 
-    if alg in DPoP.allowed_algs() and compatible?(alg, jose_jwk),
+    if alg in DPoP.allowed_algs(opts) and compatible?(alg, jwk),
       do: {:ok, alg},
       else: {:error, :unsupported_key}
   rescue
     _error -> {:error, :unsupported_key}
   end
 
-  defp resolve_default_alg(jose_jwk, alg), do: validate_alg_for_key(jose_jwk, alg)
+  defp resolve_default_alg(jwk, alg, _opts), do: validate_alg_for_key(jwk, alg)
 
-  defp resolve_explicit_alg(jose_jwk, alg, declared_alg) when is_binary(alg) and declared_alg in [nil, alg] do
-    if alg in DPoP.allowed_algs(),
-      do: validate_alg_for_key(jose_jwk, alg),
+  defp resolve_explicit_alg(jwk, alg, declared_alg, opts) when is_binary(alg) and declared_alg in [nil, alg] do
+    if alg in DPoP.allowed_algs(opts),
+      do: validate_alg_for_key(jwk, alg),
       else: {:error, :unsupported_alg}
   end
 
-  defp resolve_explicit_alg(_jose_jwk, _alg, _declared_alg), do: {:error, :unsupported_alg}
+  defp resolve_explicit_alg(_jwk, _alg, _declared_alg, _opts), do: {:error, :unsupported_alg}
 
-  defp validate_alg_for_key(jose_jwk, alg) do
-    if compatible?(alg, jose_jwk),
+  defp validate_alg_for_key(jwk, alg) do
+    if compatible?(alg, jwk),
       do: {:ok, alg},
       else: {:error, {:signing_failed, @signing_failure_message}}
   rescue
     _error -> {:error, {:signing_failed, @signing_failure_message}}
   end
 
-  defp compatible?(alg, jose_jwk) do
-    fields = Attesto.Key.public_map(jose_jwk)
+  defp compatible?(alg, jwk) do
+    fields = Key.public_map(jwk)
 
     case fields do
       %{"kty" => "RSA"} -> alg in @rsa_algs
       %{"kty" => "EC", "crv" => curve} -> Map.get(@ec_algs, curve) == alg
       %{"kty" => "OKP", "crv" => "Ed25519"} -> alg in ["EdDSA", "Ed25519"]
       %{"kty" => "OKP", "crv" => "Ed448"} -> alg in ["EdDSA", "Ed448"]
+      %{"kty" => "AKP", "alg" => ^alg} -> String.starts_with?(alg, "ML-DSA-")
       _other -> false
     end
   end
@@ -230,10 +245,9 @@ defmodule Attesto.DPoP.Proof do
     end
   end
 
-  defp resolve_embedded_kid(jose_jwk) do
-    jose_jwk
-    |> JOSE.JWK.to_map()
-    |> elem(1)
+  defp resolve_embedded_kid(jwk) do
+    jwk
+    |> jwk_fields()
     |> Map.fetch("kid")
     |> case do
       :error -> {:ok, nil}
@@ -262,10 +276,10 @@ defmodule Attesto.DPoP.Proof do
     end
   end
 
-  defp public_jwk(jose_jwk), do: Attesto.Key.public_map(jose_jwk)
+  defp public_jwk(jwk), do: Key.public_map(jwk)
 
-  defp sign(jose_jwk, header, claims) do
-    {:ok, JWS.sign_compact_jwk(jose_jwk, header, claims)}
+  defp sign(jwk, header, claims) do
+    {:ok, JWS.sign_compact_jwk(jwk, header, claims)}
   rescue
     _error -> {:error, {:signing_failed, @signing_failure_message}}
   catch
@@ -276,4 +290,7 @@ defmodule Attesto.DPoP.Proof do
   defp put_optional(map, key, value), do: Map.put(map, key, value)
 
   defp random_jti, do: @jti_bytes |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
+
+  defp jwk_fields(%JOSE.JWK{} = jwk), do: jwk |> JOSE.JWK.to_map() |> elem(1)
+  defp jwk_fields(%{} = jwk), do: jwk
 end
