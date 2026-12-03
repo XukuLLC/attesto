@@ -6,6 +6,30 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [2.34.0] - 2026-12-03
+
+### Added
+
+- RFC 9964 Algorithm Key Pair JWKs and ML-DSA-44/65/87 JWS signing,
+  verification, JWKS publication, thumbprints, external signing, and DPoP.
+  ML-DSA always requires an explicit `accepted_algs` selection or
+  `post_quantum: true`; all classical, FAPI 2.0, and client defaults are
+  unchanged.
+- RFC 9881 pure ML-DSA-44/65/87 X.509 path validation with strict absent
+  parameters, exact key/signature sizes, and KeyUsage restrictions. Paths
+  require `post_quantum: true` and a capable OTP crypto backend.
+- `Attesto.CryptoAudit` and `mix attesto.crypto.audit` inventory the effective
+  OTP/OpenSSL capabilities, TLS groups, Attesto algorithm policies, and
+  optional public keystore metadata.
+- A post-quantum deployment guide covering RFC 10024 hybrid TLS, compliance
+  lanes, migration, rotation, and the current encrypted-JOSE boundary.
+
+### Security
+
+- ML-DSA is fail-closed on unsupported runtimes, malformed or noncanonical AKP
+  members, mismatched public/seed material, and incorrect signature lengths.
+  FAPI 2.0 algorithm allowlists are not widened.
+
 ## [2.33.0] - 2026-12-01
 
 ### Added

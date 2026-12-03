@@ -15,9 +15,9 @@ defmodule Attesto.Key do
   to assign or track.
   """
 
-  alias Attesto.Thumbprint
+  alias Attesto.{MLDSA, Thumbprint}
 
-  @private_jwk_members ~w(d p q dp dq qi oth k)
+  @private_jwk_members ~w(d p q dp dq qi oth k priv)
   @rsa_verification_algs ~w(RS256 RS384 RS512 PS256 PS384 PS512)
   @default_minimum_rsa_bits 2048
   # Short Weierstrass parameters {coordinate bytes, p, a, b}: SEC 2 v2 §2.4.1
@@ -111,12 +111,15 @@ defmodule Attesto.Key do
   §3.2.2.1). This applies to P-256, P-384, P-521 and secp256k1. Ed25519 and
   Ed448 keys must use canonical encodings with `y` below the field prime and
   the sign bit clear when `x` is zero (RFC 8032 §§5.1.3 and 5.2.3).
+  RFC 9964 AKP keys require `alg` and a canonical base64url `pub` of the exact
+  ML-DSA parameter-set length; public keys reject `priv`, while private signing
+  keys accept only a 32-byte seed in `priv`.
 
   The requested algorithm must match the key type and curve, including
   explicit Edwards and ES256K identifiers.
   """
   @spec verification_jwk(map(), keyword()) ::
-          {:ok, JOSE.JWK.t()} | {:error, verification_jwk_error()}
+          {:ok, JOSE.JWK.t() | map()} | {:error, verification_jwk_error()}
   def verification_jwk(jwk_map, opts) when is_map(jwk_map) and is_list(opts) do
     alg = Keyword.fetch!(opts, :alg)
     require_public? = Keyword.get(opts, :require_public?, true)
@@ -205,12 +208,18 @@ defmodule Attesto.Key do
     end
   end
 
-  def public_map(jwk_map) when is_map(jwk_map) do
-    if single_jwk_map?(jwk_map) do
-      jwk_map |> JOSE.JWK.from_map() |> public_map()
-    else
-      raise ArgumentError, "expected a single JWK map, not a JWK set"
+  def public_map(%{"kty" => "AKP"} = jwk_map) do
+    if not single_jwk_map?(jwk_map), do: raise(ArgumentError, "expected a single JWK map, not a JWK set")
+
+    case MLDSA.to_public(jwk_map) do
+      {:ok, public} -> public
+      {:error, _reason} -> raise ArgumentError, "invalid AKP JWK"
     end
+  end
+
+  def public_map(jwk_map) when is_map(jwk_map) do
+    if not single_jwk_map?(jwk_map), do: raise(ArgumentError, "expected a single JWK map, not a JWK set")
+    jwk_map |> JOSE.JWK.from_map() |> public_map()
   end
 
   def public_map(_other), do: raise(ArgumentError, "expected a single JWK")
@@ -414,6 +423,8 @@ defmodule Attesto.Key do
     end
   end
 
+  defp from_verification_map(%{"kty" => "AKP"} = jwk_map), do: MLDSA.public_jwk(jwk_map)
+
   defp from_verification_map(jwk_map) do
     case JOSE.JWK.from_map(jwk_map) do
       %JOSE.JWK{} = jwk -> {:ok, jwk}
@@ -477,7 +488,7 @@ defmodule Attesto.Key do
   Unlike `jwk/1`, this rejects public-only PEMs: they are valid
   verification material, but cannot sign tokens.
   """
-  @spec signing_jwk(String.t() | map() | JOSE.JWK.t()) :: JOSE.JWK.t()
+  @spec signing_jwk(String.t() | map() | JOSE.JWK.t()) :: JOSE.JWK.t() | map()
   def signing_jwk(%JOSE.JWK{keys: :undefined} = jwk) do
     {_metadata, fields} = JOSE.JWK.to_map(jwk)
     validate_signing_usage!(fields)
@@ -494,7 +505,17 @@ defmodule Attesto.Key do
   def signing_jwk(fields) when is_map(fields) do
     if not single_jwk_map?(fields), do: raise(ArgumentError, "expected a single private signing JWK")
     validate_signing_usage!(fields)
-    fields |> JOSE.JWK.from_map() |> signing_jwk()
+
+    case fields do
+      %{"kty" => "AKP"} ->
+        case MLDSA.private_jwk(fields) do
+          {:ok, private} -> private
+          {:error, _reason} -> raise ArgumentError, "invalid private signing JWK"
+        end
+
+      _other ->
+        fields |> JOSE.JWK.from_map() |> signing_jwk()
+    end
   rescue
     _error -> raise ArgumentError, "invalid private signing JWK"
   catch

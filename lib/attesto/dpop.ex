@@ -43,6 +43,9 @@ defmodule Attesto.DPoP do
   the embedded public JWK's curve, and RSA proof keys must have a modulus of
   at least 2048 bits. Symmetric algorithms (`HS*`) and the unsecured `none`
   algorithm are rejected; there is no caller-facing knob to relax this.
+  RFC 9964 `ML-DSA-44`, `ML-DSA-65`, and `ML-DSA-87` are available only when
+  both proof builder and verifier pass `post_quantum: true` and the runtime
+  reports the corresponding OTP `:crypto` capability.
 
   ## Replay protection
 
@@ -88,12 +91,15 @@ defmodule Attesto.DPoP do
 
   alias Attesto.JWS
   alias Attesto.Key
+  alias Attesto.MLDSA
   alias Attesto.NumericDate
   alias Attesto.SecureCompare
   alias Attesto.Thumbprint
 
   # RFC 9449 §4.2: asymmetric algorithms only.
   @allowed_algs ~w(ES256 ES384 ES512 RS256 RS384 RS512 PS256 PS384 PS512 EdDSA Ed25519 Ed448)
+  @post_quantum_algs ~w(ML-DSA-44 ML-DSA-65 ML-DSA-87)
+  @all_algs @allowed_algs ++ @post_quantum_algs
   @proof_typ "dpop+jwt"
   @default_max_age_seconds 60
   # Match the verifier-wide clock skew used for JWT assertions and ID/access
@@ -107,8 +113,11 @@ defmodule Attesto.DPoP do
   # generous for any legitimate scheme).
   @max_jti_length 256
   # A proof holds one public JWK plus a few registered claims and is read
-  # before any authentication.
-  @max_proof_bytes 16 * 1_024
+  # before any authentication. ML-DSA-87's public key and signature plus the
+  # builder's bounded nonce exceed the former 16 KiB ceiling, so retain a
+  # conservative fixed bound with enough room for every RFC 9964 parameter
+  # set and the existing claim limits.
+  @max_proof_bytes 32 * 1_024
 
   @type replay_check_fun :: (String.t(), pos_integer() -> :ok | {:error, :replay})
   @type nonce_check_fun :: (String.t() | nil -> :ok | {:error, :use_dpop_nonce})
@@ -121,6 +130,7 @@ defmodule Attesto.DPoP do
           | {:max_age_seconds, pos_integer()}
           | {:replay_check, replay_check_fun() | nil}
           | {:nonce_check, nonce_check_fun() | nil}
+          | {:post_quantum, boolean()}
           | {:allow_http, boolean()}
         ]
 
@@ -199,6 +209,8 @@ defmodule Attesto.DPoP do
       `{:error, :use_dpop_nonce}` (RFC 9449 §8), the latter telling the
       caller to answer with a fresh `DPoP-Nonce`. Omitted, no nonce is
       required. See `Attesto.DPoP.NonceStore`.
+    * `:post_quantum` - explicitly permit runtime-supported RFC 9964 ML-DSA
+      proof algorithms. Defaults to `false`; it does not alter FAPI policy.
 
   ## Returns
 
@@ -229,9 +241,9 @@ defmodule Attesto.DPoP do
              max_compact_bytes: @max_proof_bytes
            ),
          :ok <- check_typ(header),
-         :ok <- check_alg(header),
+         :ok <- check_alg(header, opts),
          {:ok, jwk} <- extract_jwk(header),
-         {:ok, claims} <- verify_signature(proof, header),
+         {:ok, claims} <- verify_signature(proof, header, opts),
          :ok <- check_htm(claims, opts),
          :ok <- check_htu(claims, opts),
          {:ok, iat} <- check_iat(claims, opts),
@@ -324,11 +336,24 @@ defmodule Attesto.DPoP do
   @capabilities_cache_key {__MODULE__, :jws_capabilities, 1}
   @discovered_cache_key {__MODULE__, :discovered_jws_algs, 1}
 
-  def allowed_algs do
-    case :persistent_term.get(@capabilities_cache_key, :uncached) do
-      :uncached -> discovered_allowed_algs()
-      algorithms -> Enum.filter(@allowed_algs, &(&1 in algorithms))
-    end
+  def allowed_algs, do: allowed_algs([])
+
+  @doc "The RFC 9964 algorithms this runtime can use after an explicit DPoP post-quantum opt-in."
+  @spec post_quantum_algs() :: [String.t()]
+  def post_quantum_algs, do: Enum.filter(@post_quantum_algs, &MLDSA.supported?/1)
+
+  @doc "Return DPoP algorithms, adding supported RFC 9964 algorithms only with `post_quantum: true`."
+  @spec allowed_algs(keyword()) :: [String.t()]
+  def allowed_algs(opts) when is_list(opts) do
+    classical =
+      case :persistent_term.get(@capabilities_cache_key, :uncached) do
+        :uncached -> discovered_allowed_algs()
+        algorithms -> Enum.filter(@allowed_algs, &(&1 in algorithms))
+      end
+
+    if Keyword.get(opts, :post_quantum, false) == true,
+      do: classical ++ post_quantum_algs(),
+      else: classical
   end
 
   # The cache entry is keyed by the backend configuration it was discovered
@@ -401,11 +426,11 @@ defmodule Attesto.DPoP do
 
   # The fixed whitelist is checked first, so `none`, `HS256`, and other names
   # it excludes are refused without consulting the backend at all.
-  defp check_alg(%{"alg" => alg}) when is_binary(alg) do
-    if alg in @allowed_algs and alg in allowed_algs(), do: :ok, else: {:error, :invalid_alg}
+  defp check_alg(%{"alg" => alg}, opts) when is_binary(alg) do
+    if alg in @all_algs and alg in allowed_algs(opts), do: :ok, else: {:error, :invalid_alg}
   end
 
-  defp check_alg(_header), do: {:error, :invalid_alg}
+  defp check_alg(_header, _opts), do: {:error, :invalid_alg}
 
   defp extract_jwk(%{"jwk" => jwk} = header) when is_map(jwk) and map_size(jwk) > 0 do
     # RFC 9449 §4.2: the embedded JWK MUST be a public key for signing.
@@ -434,7 +459,7 @@ defmodule Attesto.DPoP do
 
   # ----- internal: signature verification -----
 
-  defp verify_signature(proof, header) do
+  defp verify_signature(proof, header, opts) do
     JWS.verify_trusted(proof, header, [Map.fetch!(header, "jwk")],
       alg: Map.get(header, "alg"),
       select_kid: false,
@@ -442,7 +467,8 @@ defmodule Attesto.DPoP do
       terminal_error: :invalid_signature,
       malformed_result: :halt,
       malformed_error: :invalid_proof,
-      claims_map?: true
+      claims_map?: true,
+      post_quantum: Keyword.get(opts, :post_quantum, false) == true
     )
   end
 

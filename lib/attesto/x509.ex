@@ -16,10 +16,16 @@ defmodule Attesto.X509 do
 
   Each certificate in the selected path, including its trust anchor, must
   have an `rsaEncryption` key of at least 2048 bits with NULL or absent
-  parameters, an `id-ecPublicKey` key on P-256, P-384 or P-521, or an Ed25519
-  or Ed448 key. Certificate signatures must use RSA PKCS#1 v1.5 or ECDSA with
+  parameters, an `id-ecPublicKey` key on P-256, P-384 or P-521, an Ed25519 or
+  Ed448 key, or a pure ML-DSA-44, ML-DSA-65 or ML-DSA-87 key encoded according
+  to RFC 9881. Certificate signatures must use RSA PKCS#1 v1.5 or ECDSA with
   SHA-256, SHA-384 or SHA-512, RSASSA-PSS with one of those digests and matching
-  MGF1 digest, or Ed25519 or Ed448.
+  MGF1 digest, Ed25519 or Ed448, or pure ML-DSA. ML-DSA verification requires
+  an OTP and crypto backend with ML-DSA support; unsupported runtimes reject
+  such paths without returning an unverified key. ML-DSA path acceptance is
+  also disabled by default and requires the explicit `post_quantum: true`
+  verification option. `valid_trust_anchors?/1` still recognizes conforming
+  ML-DSA certificates so hosts can inventory anchors before enabling them.
 
   Each extension OID may appear at most once per certificate (RFC 5280 §4.2).
   A leaf with `cA` set to `TRUE` in `basicConstraints` is eligible only when
@@ -109,6 +115,30 @@ defmodule Attesto.X509 do
   @sha512_oid {2, 16, 840, 1, 101, 3, 4, 2, 3}
   @ed25519_oid {1, 3, 101, 112}
   @ed448_oid {1, 3, 101, 113}
+  @mldsa_algorithms %{
+    {2, 16, 840, 1, 101, 3, 4, 3, 17} => %{
+      alg: "ML-DSA-44",
+      otp_algorithm: :mldsa44,
+      public_key_bytes: 1312,
+      signature_bytes: 2420,
+      der_oid: <<96, 134, 72, 1, 101, 3, 4, 3, 17>>
+    },
+    {2, 16, 840, 1, 101, 3, 4, 3, 18} => %{
+      alg: "ML-DSA-65",
+      otp_algorithm: :mldsa65,
+      public_key_bytes: 1952,
+      signature_bytes: 3309,
+      der_oid: <<96, 134, 72, 1, 101, 3, 4, 3, 18>>
+    },
+    {2, 16, 840, 1, 101, 3, 4, 3, 19} => %{
+      alg: "ML-DSA-87",
+      otp_algorithm: :mldsa87,
+      public_key_bytes: 2592,
+      signature_bytes: 4627,
+      der_oid: <<96, 134, 72, 1, 101, 3, 4, 3, 19>>
+    }
+  }
+  @mldsa_oids Map.keys(@mldsa_algorithms)
   @signature_oids [
     {1, 2, 840, 113_549, 1, 1, 11},
     {1, 2, 840, 113_549, 1, 1, 12},
@@ -127,6 +157,7 @@ defmodule Attesto.X509 do
           {:trusted_certificates, [binary()]}
           | {:certificate_trust, ([binary()] -> :ok | {:error, term()})}
           | {:purpose, :generic | :mdoc_issuer}
+          | {:post_quantum, boolean()}
           | {:haip, boolean()}
 
   @doc "Maximum accepted DER certificate size in bytes."
@@ -166,7 +197,8 @@ defmodule Attesto.X509 do
 
   Options are `:trusted_certificates` (required), `:certificate_trust` (an
   optional function receiving the DER chain and returning `:ok` to allow it),
-  `:purpose` (`:generic` or `:mdoc_issuer`), and `:haip` (default `false`).
+  `:purpose` (`:generic` or `:mdoc_issuer`), `:post_quantum` (default `false`),
+  and `:haip` (default `false`). ML-DSA paths require `post_quantum: true`.
   Path validation and signing-key checks precede the callback. A rejection is
   `:untrusted_certificate`; malformed inputs or raised/thrown failures may
   return `:invalid_certificate`. No unverified key is returned.
@@ -304,6 +336,7 @@ defmodule Attesto.X509 do
       certs_in_path = Enum.uniq([anchor | path_to_leaf])
 
       Enum.all?(certs_in_path, &certificate_policy_allowed?/1) and
+        post_quantum_path_allowed?(certs_in_path, opts) and
         validate_anchored_path(anchor, path_to_leaf, purpose) and
         dns_constraints_hold_for_uri_sans?(anchor, path_to_leaf)
     else
@@ -521,7 +554,8 @@ defmodule Attesto.X509 do
         tbs = otp_certificate(cert, :tbsCertificate)
 
         certificate_key_algorithm_allowed?(encoded_cert, otp_tbs_certificate(tbs, :subjectPublicKeyInfo)) and
-          certificate_signature_algorithm_allowed?(cert, tbs) and
+          certificate_key_usage_allowed?(tbs) and
+          certificate_signature_algorithm_allowed?(encoded_cert, cert, tbs) and
           unique_extension_oids?(tbs)
 
       _ ->
@@ -538,13 +572,22 @@ defmodule Attesto.X509 do
     length(oids) == MapSet.size(MapSet.new(oids))
   end
 
-  defp certificate_signature_algorithm_allowed?(cert, tbs) do
+  defp certificate_signature_algorithm_allowed?(encoded_cert, cert, tbs) do
     outer_alg = otp_certificate(cert, :signatureAlgorithm)
     tbs_alg = otp_tbs_certificate(tbs, :signature)
 
-    normalized_sig_alg(outer_alg) == normalized_sig_alg(tbs_alg) and
-      allowed_signature_algorithm?(outer_alg)
+    matching_signature_algorithms?(outer_alg, tbs_alg) and
+      allowed_signature_algorithm?(outer_alg) and
+      signature_encoding_allowed?(encoded_cert, outer_alg)
   end
+
+  defp matching_signature_algorithms?(
+         {:SignatureAlgorithm, oid, _outer_params} = outer,
+         {:SignatureAlgorithm, oid, _tbs_params} = tbs
+       )
+       when oid in @mldsa_oids, do: outer == tbs
+
+  defp matching_signature_algorithms?(outer, tbs), do: normalized_sig_alg(outer) == normalized_sig_alg(tbs)
 
   defp normalized_sig_alg({:SignatureAlgorithm, oid, :asn1_NOVALUE}), do: {:SignatureAlgorithm, oid, :NULL}
 
@@ -554,9 +597,27 @@ defmodule Attesto.X509 do
     allowed_pss_signature_params?(params)
   end
 
+  defp allowed_signature_algorithm?({:SignatureAlgorithm, oid, :asn1_NOVALUE}) when oid in @mldsa_oids, do: true
+
   defp allowed_signature_algorithm?({:SignatureAlgorithm, oid, _params}), do: oid in @signature_oids
 
   defp allowed_signature_algorithm?(_alg), do: false
+
+  defp signature_encoding_allowed?(encoded_cert, {:SignatureAlgorithm, oid, _params}) when oid in @mldsa_oids do
+    expected_size = @mldsa_algorithms[oid].signature_bytes
+
+    with {0x30, _tbs, signature_fields} <- der_value(encoded_cert),
+         {0x30, algorithm, signature_value} <- der_value(signature_fields),
+         {0x06, encoded_oid, ""} <- der_value(algorithm),
+         true <- encoded_oid == @mldsa_algorithms[oid].der_oid,
+         {0x03, <<0, signature::binary>>, ""} <- der_value(signature_value) do
+      byte_size(signature) == expected_size
+    else
+      _ -> false
+    end
+  end
+
+  defp signature_encoding_allowed?(_encoded_cert, _algorithm), do: true
 
   defp allowed_pss_signature_params?(encoded) when is_binary(encoded) do
     :"RSASSA-PSS-params"
@@ -607,16 +668,30 @@ defmodule Attesto.X509 do
   defp verify_cert_extension(_cert, _der, valid, state) when valid in [:valid, :valid_peer], do: {:valid, state}
 
   defp profile_chain(chain, anchors, opts) do
-    case Keyword.get(opts, :haip, false) do
-      haip when is_boolean(haip) ->
-        if haip and
-             (:public_key.pkix_is_self_signed(hd(chain)) or Enum.any?(chain, &(&1 in anchors))),
-           do: {:error, :untrusted_certificate},
-           else: :ok
-
-      _invalid ->
-        {:error, :invalid_certificate}
+    with haip when is_boolean(haip) <- Keyword.get(opts, :haip, false),
+         post_quantum when is_boolean(post_quantum) <- Keyword.get(opts, :post_quantum, false) do
+      if haip and
+           (:public_key.pkix_is_self_signed(hd(chain)) or Enum.any?(chain, &(&1 in anchors))),
+         do: {:error, :untrusted_certificate},
+         else: :ok
+    else
+      _invalid -> {:error, :invalid_certificate}
     end
+  end
+
+  defp post_quantum_path_allowed?(certificates, opts) do
+    Keyword.get(opts, :post_quantum, false) or Enum.all?(certificates, &(not mldsa_certificate?(&1)))
+  end
+
+  defp mldsa_certificate?(der) do
+    cert = :public_key.pkix_decode_cert(der, :otp)
+    tbs = otp_certificate(cert, :tbsCertificate)
+
+    {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, key_oid, _parameters}, _key} =
+      otp_tbs_certificate(tbs, :subjectPublicKeyInfo)
+
+    {:SignatureAlgorithm, signature_oid, _parameters} = otp_certificate(cert, :signatureAlgorithm)
+    key_oid in @mldsa_oids or signature_oid in @mldsa_oids
   end
 
   defp host_policy(_chain, nil), do: :ok
@@ -636,14 +711,28 @@ defmodule Attesto.X509 do
     spki = tbs_certificate(tbs, :subjectPublicKeyInfo)
 
     if signing_usage_allowed?(tbs) do
-      der = :public_key.der_encode(:SubjectPublicKeyInfo, spki)
+      case mldsa_subject_public_key(der) do
+        {:ok, oid, public_key} ->
+          {:ok,
+           %{
+             "kty" => "AKP",
+             "alg" => @mldsa_algorithms[oid].alg,
+             "pub" => Base.url_encode64(public_key, padding: false)
+           }}
 
-      key =
-        {:SubjectPublicKeyInfo, der, :not_encrypted}
-        |> :public_key.pem_entry_decode()
-        |> JOSE.JWK.from_key()
+        :not_mldsa ->
+          der = :public_key.der_encode(:SubjectPublicKeyInfo, spki)
 
-      {:ok, Attesto.Key.public_map(key)}
+          key =
+            {:SubjectPublicKeyInfo, der, :not_encrypted}
+            |> :public_key.pem_entry_decode()
+            |> JOSE.JWK.from_key()
+
+          {:ok, Attesto.Key.public_map(key)}
+
+        :error ->
+          {:error, :unsupported_certificate_key}
+      end
     else
       {:error, :unsupported_certificate_key}
     end
@@ -676,8 +765,82 @@ defmodule Attesto.X509 do
          {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, @ec_public_key_oid, {:namedCurve, curve}}, _}
        ), do: curve in @ec_curves
 
+  defp certificate_key_algorithm_allowed?(
+         encoded_cert,
+         {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, oid, :asn1_NOVALUE},
+          {:"ML-DSAPublicKey", otp_algorithm, public_key}}
+       )
+       when oid in @mldsa_oids and is_binary(public_key) do
+    case @mldsa_algorithms[oid] do
+      %{otp_algorithm: ^otp_algorithm, public_key_bytes: expected_size} ->
+        byte_size(public_key) == expected_size and
+          mldsa_subject_public_key_from_certificate(encoded_cert) == {:ok, oid, public_key}
+
+      _ ->
+        false
+    end
+  end
+
   defp certificate_key_algorithm_allowed?(_encoded_cert, {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, oid, _}, _}),
     do: oid in [@ed25519_oid, @ed448_oid]
+
+  defp certificate_key_usage_allowed?(tbs) do
+    {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, oid, _parameters}, _key} =
+      otp_tbs_certificate(tbs, :subjectPublicKeyInfo)
+
+    if oid in @mldsa_oids do
+      allowed = [:digitalSignature, :nonRepudiation, :keyCertSign, :cRLSign]
+
+      case Enum.find(otp_extensions(tbs), &(extension(&1, :extnID) == @key_usage_oid)) do
+        nil ->
+          true
+
+        extension(extnValue: usages) when is_list(usages) ->
+          Enum.any?(usages, &(&1 in allowed)) and Enum.all?(usages, &(&1 in allowed))
+
+        _ ->
+          false
+      end
+    else
+      true
+    end
+  end
+
+  defp mldsa_subject_public_key(der) do
+    case der_value(der) do
+      {0x30, encoded_cert, ""} -> mldsa_subject_public_key_from_certificate(encoded_cert)
+      _ -> :error
+    end
+  end
+
+  defp mldsa_subject_public_key_from_certificate(encoded_cert) do
+    with {0x30, tbs, _signature} <- der_value(encoded_cert),
+         {0x30, spki, _extensions} <-
+           tbs |> without_version() |> skip_der_fields(5) |> der_value(),
+         {0x30, algorithm, encoded_key} <- der_value(spki),
+         {0x06, encoded_oid, parameters} <- der_value(algorithm) do
+      decode_mldsa_subject_public_key(encoded_oid, parameters, encoded_key)
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_mldsa_subject_public_key(encoded_oid, parameters, encoded_key) do
+    case Enum.find(@mldsa_algorithms, fn {_oid, metadata} -> metadata.der_oid == encoded_oid end) do
+      nil -> :not_mldsa
+      algorithm -> validate_mldsa_subject_public_key(algorithm, parameters, encoded_key)
+    end
+  end
+
+  defp validate_mldsa_subject_public_key({oid, %{public_key_bytes: expected_size}}, parameters, encoded_key) do
+    with "" <- parameters,
+         {0x03, <<0, public_key::binary>>, ""} <- der_value(encoded_key),
+         true <- byte_size(public_key) == expected_size do
+      {:ok, oid, public_key}
+    else
+      _ -> :error
+    end
+  end
 
   defp rsa_parameters_allowed?(encoded_cert) do
     # OTP normalizes some rsaEncryption parameter values to NULL on decode.

@@ -18,7 +18,7 @@ defmodule Attesto.MixProject do
   alias Attesto.Test.DPoPVerifier, as: TestDPoPVerifier
   alias Attesto.Test.LogMessages
 
-  @version "2.33.0"
+  @version "2.34.0"
   @url "https://github.com/XukuLLC/attesto"
   @maintainers ["Neil Berkman"]
 
@@ -135,8 +135,16 @@ defmodule Attesto.MixProject do
         "Attesto.RefreshStore.ETS.rotate/4",
         "Attesto.URI.valid_port?/2"
       ],
-      extras: ["README.md", "CHANGELOG.md", "guides/code_store_upgrade.md", "CONTRIBUTING.md", "LICENSE"],
+      extras: [
+        "README.md",
+        "CHANGELOG.md",
+        "guides/code_store_upgrade.md",
+        "guides/post_quantum.md",
+        "CONTRIBUTING.md",
+        "LICENSE"
+      ],
       groups_for_extras: [
+        Guides: ~r/guides\//,
         Changelog: ~r/CHANGELOG\.md/,
         Contributing: ~r/CONTRIBUTING\.md/,
         License: ~r/LICENSE/
@@ -168,7 +176,8 @@ defmodule Attesto.MixProject do
         Scopes: [Attesto.Scope],
         Metadata: [Attesto.JWKS, Attesto.Discovery],
         Keys: [Attesto.Keystore, Attesto.Signer, Static, Attesto.Key, Attesto.Did],
-        Observability: [Attesto.Telemetry],
+        Cryptography: [Attesto.MLDSA, Attesto.X509],
+        Observability: [Attesto.Telemetry, Attesto.CryptoAudit],
         Shared: [
           Attesto.Thumbprint,
           Attesto.SecureCompare,

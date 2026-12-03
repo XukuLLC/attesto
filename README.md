@@ -152,7 +152,7 @@ boundary, use the lower-level
 ```elixir
 def deps do
   [
-    {:attesto, "~> 2.33"}
+    {:attesto, "~> 2.34"}
   ]
 end
 ```
@@ -469,6 +469,18 @@ mdoc (`mso_mdoc`)**, issued and verified, with holder key binding on both.
 
 If a decision depends on your business rules, it is yours. If it is a wire-format or cryptographic check defined by an RFC, it is Attesto's.
 
+## Post-quantum policy
+
+RFC 9964 ML-DSA JWS, AKP JWKs, JWKS publication, and DPoP are available only
+through explicit post-quantum options. RFC 9881 ML-DSA certificate paths
+similarly require `post_quantum: true`. The existing signing, DPoP, client, and
+FAPI 2.0 defaults remain classical and unchanged.
+
+Use `mix attesto.crypto.audit` to inventory the running OTP/OpenSSL stack and
+read the [post-quantum deployment guide](guides/post_quantum.md) before enabling
+a new algorithm. The guide covers RFC 10024 hybrid TLS, rollover, fallback,
+interoperability, and the encrypted-JOSE boundary.
+
 ## RFC coverage
 
 | RFC | Title | Status |
@@ -477,6 +489,9 @@ If a decision depends on your business rules, it is yours. If it is a wire-forma
 | RFC 7515 | JSON Web Signature (JWS) | Supported |
 | RFC 7518 | JSON Web Algorithms (JWA) — the signing/verification alg set behind the JWT/JWS support | Supported (`Attesto.SigningAlg`) |
 | RFC 9864 | Fully-Specified Algorithms for JOSE and COSE (`Ed25519` / `Ed448`) | Supported (`Attesto.SigningAlg`) |
+| RFC 9964 | ML-DSA for JOSE and COSE, including AKP JWKs | JOSE/AKP portions supported with explicit opt-in (`Attesto.MLDSA`); COSE integration not yet exposed |
+| RFC 9881 | Internet X.509 PKI Algorithm Identifiers for ML-DSA | Supported with explicit opt-in (`Attesto.X509`) |
+| RFC 10024 | TLS 1.3 hybrid ML-KEM key exchange groups | Runtime/deployment capability; inventoried by `Attesto.CryptoAudit` |
 | RFC 7517 | JSON Web Key (JWK) | Supported |
 | RFC 7638 | JWK Thumbprint | Supported |
 | RFC 7800 | Proof-of-Possession Key Semantics (`cnf`) | Supported |
@@ -696,7 +711,7 @@ their connected-peer guard and its `:multi_node_acknowledged?` option.
 
 ## Status
 
-A stable `2.x` release. Public functions and behaviour contracts remain compatible within 2.x where security permits. Security and correctness fixes may tighten validation or derived defaults in a minor release; the CHANGELOG identifies required migrations and behavior changes. Pin an exact minor when unchanged behavior is required. Implemented and tested: token issue/verify, DPoP, RFC 8705 mTLS client authentication and certificate-bound tokens, extractable and non-extractable signing, rotation health, scope, keystore, PKCE validation, JWKS publication, OIDC discovery, the authorization-code grant (single-use, optionally DPoP-bound), refresh-token rotation with reuse detection, token revocation (RFC 7009, refresh-token family), Pushed Authorization Request primitives (RFC 9126), Resource Indicators (RFC 8707), signed request-object policy (JAR) and JARM response signing, token introspection and signed introspection response JWTs, Step-Up Authentication challenges (RFC 9470), the JWT-assertion (`jwt-bearer`) grant, the Device Authorization Grant (RFC 8628), Client-Initiated Backchannel Authentication (CIBA; poll/ping, signed requests per FAPI-CIBA), the RP-Initiated / Back-Channel / Front-Channel Logout and Session Management primitives, RFC 9728 protected-resource metadata, Client ID Metadata Document (CIMD) verification, and `:telemetry` events for security-relevant refusals. The stateful grants run against documented storage behaviours with ETS reference implementations included; a production host either takes the Ecto implementations from `attesto_phoenix` or writes its own atomic adapters. Cross-language parity tests check Attesto-issued artifacts against a reference implementation in another language. Pin to `~> 2.33`.
+A stable `2.x` release. Public functions and behaviour contracts remain compatible within 2.x where security permits. Security and correctness fixes may tighten validation or derived defaults in a minor release; the CHANGELOG identifies required migrations and behavior changes. Pin an exact minor when unchanged behavior is required. Implemented and tested: token issue/verify, DPoP, RFC 8705 mTLS client authentication and certificate-bound tokens, extractable and non-extractable signing, rotation health, scope, keystore, PKCE validation, JWKS publication, OIDC discovery, the authorization-code grant (single-use, optionally DPoP-bound), refresh-token rotation with reuse detection, token revocation (RFC 7009, refresh-token family), Pushed Authorization Request primitives (RFC 9126), Resource Indicators (RFC 8707), signed request-object policy (JAR) and JARM response signing, token introspection and signed introspection response JWTs, Step-Up Authentication challenges (RFC 9470), the JWT-assertion (`jwt-bearer`) grant, the Device Authorization Grant (RFC 8628), Client-Initiated Backchannel Authentication (CIBA; poll/ping, signed requests per FAPI-CIBA), the RP-Initiated / Back-Channel / Front-Channel Logout and Session Management primitives, RFC 9728 protected-resource metadata, Client ID Metadata Document (CIMD) verification, and `:telemetry` events for security-relevant refusals. The stateful grants run against documented storage behaviours with ETS reference implementations included; a production host either takes the Ecto implementations from `attesto_phoenix` or writes its own atomic adapters. Cross-language parity tests check Attesto-issued artifacts against a reference implementation in another language. Pin to `~> 2.34`.
 
 ## Authentication freshness and logout hints
 

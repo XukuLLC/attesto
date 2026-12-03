@@ -86,6 +86,15 @@ defmodule Attesto.Thumbprint do
   # A JWK Set has no RFC 7638 thumbprint, and JOSE does not terminate on one.
   def of_jwk(%JOSE.JWK{}), do: {:error, :malformed_jwk}
 
+  def of_jwk(%{"kty" => "AKP"} = jwk_map) do
+    with {:ok, public} <- Attesto.MLDSA.to_public(jwk_map),
+         %{"alg" => alg, "pub" => pub} <- public do
+      {:ok, of(~s({"alg":"#{alg}","kty":"AKP","pub":"#{pub}"}))}
+    else
+      _ -> {:error, :malformed_jwk}
+    end
+  end
+
   def of_jwk(jwk_map) when is_map(jwk_map) do
     if Attesto.Key.single_jwk_map?(jwk_map) do
       jwk_map
