@@ -52,6 +52,8 @@ defmodule Attesto.ConfigTest do
       assert config.issuer == "https://api.example.com/"
       assert config.audience == "https://api.example.com/"
       assert config.keystore == DummyKeystore
+      assert config.access_token_keystore == nil
+      assert Config.access_token_keystore(config) == DummyKeystore
       assert config.c_nonce_store == nil
       assert config.status_list_store == nil
       assert config.credential_offer_store == nil
@@ -60,6 +62,7 @@ defmodule Attesto.ConfigTest do
       assert config.principal_kind_claim == "principal_kind"
       assert config.default_lifetime_seconds == 900
       assert config.token_endpoint_path == "/oauth/token"
+      assert config.post_quantum_signatures == false
     end
 
     test "accepts an overridden principal_kind_claim, lifetime, and token path" do
@@ -75,6 +78,12 @@ defmodule Attesto.ConfigTest do
       assert config.principal_kind_claim == "https://example.com/pk"
       assert config.default_lifetime_seconds == 300
       assert config.token_endpoint_path == "/auth/token"
+    end
+
+    test "accepts a dedicated access-token keystore" do
+      config = Config.new(base_opts(access_token_keystore: DummyKeystore))
+      assert config.access_token_keystore == DummyKeystore
+      assert Config.access_token_keystore(config) == DummyKeystore
     end
 
     test "accepts and exposes the OID4VCI store modules" do
@@ -119,6 +128,24 @@ defmodule Attesto.ConfigTest do
     test "raises when keystore is not a module" do
       assert_raise ArgumentError, fn -> Config.new(base_opts(keystore: "not a module")) end
       assert_raise ArgumentError, fn -> Config.new(base_opts(keystore: nil)) end
+    end
+
+    test "raises when access_token_keystore is not a module or valid keystore" do
+      assert_raise ArgumentError, ~r/access_token_keystore must be a module or nil/, fn ->
+        Config.new(base_opts(access_token_keystore: "not a module"))
+      end
+
+      assert_raise ArgumentError, ~r/access_token_keystore is invalid/, fn ->
+        Config.new(base_opts(access_token_keystore: MissingSignerKeystore))
+      end
+    end
+
+    test "accepts only a boolean post-quantum signature policy" do
+      assert Config.new(base_opts(post_quantum_signatures: true)).post_quantum_signatures
+
+      assert_raise ArgumentError, ~r/post_quantum_signatures must be a boolean/, fn ->
+        Config.new(base_opts(post_quantum_signatures: :enabled))
+      end
     end
 
     test "raises when principal_kinds is empty" do

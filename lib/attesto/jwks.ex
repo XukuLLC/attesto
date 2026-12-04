@@ -10,7 +10,7 @@ defmodule Attesto.JWKS do
   `kid` Attesto signs with, and marks it `use: "sig"` plus the key's
   configured or inferred `alg`.
 
-  Because the set carries every key in `verification_pems/0`, it covers a
+  Because the set carries every key in the combined verification inventory, it covers a
   rotation window: tokens minted under the outgoing key still verify
   against the set while the incoming key is also published.
 
@@ -27,18 +27,28 @@ defmodule Attesto.JWKS do
   @doc """
   Build the JWK Set from a `Attesto.Config`'s keystore.
 
-  Equivalent to `from_pems/1` over `config.keystore.verification_pems()`,
-  while preserving any per-key algorithm metadata the keystore exposes.
+  Includes both PEM and JWK verification callbacks while preserving any
+  per-key algorithm metadata the keystore exposes.
   """
   @spec from_config(Config.t()) :: %{required(String.t()) => [map()]}
-  def from_config(%Config{keystore: keystore}), do: from_keystore(keystore)
+  def from_config(%Config{} = config) do
+    keys =
+      [config.keystore, Config.access_token_keystore(config)]
+      |> Enum.uniq()
+      |> Enum.flat_map(&Attesto.Keystore.verification_keys/1)
+      |> Enum.map(fn %{jwk: jwk, alg: alg} -> public_jwk(jwk, alg) end)
+      |> Enum.uniq_by(&Map.get(&1, "kid"))
+
+    %{"keys" => keys}
+  end
 
   @doc "Build the JWK Set from a keystore module."
   @spec from_keystore(module()) :: %{required(String.t()) => [map()]}
   def from_keystore(keystore) when is_atom(keystore) do
     keys =
-      keystore.verification_pems()
-      |> Enum.map(fn pem -> public_jwk(pem, SigningAlg.for_key(keystore, pem)) end)
+      keystore
+      |> Attesto.Keystore.verification_keys()
+      |> Enum.map(fn %{jwk: jwk, alg: alg} -> public_jwk(jwk, alg) end)
       |> Enum.uniq_by(&Map.get(&1, "kid"))
 
     %{"keys" => keys}
@@ -95,12 +105,18 @@ defmodule Attesto.JWKS do
     _kind, _reason -> raise ArgumentError, "invalid JWK for publication"
   end
 
-  defp public_jwk(pem, alg) do
+  defp public_jwk(pem, alg) when is_binary(pem) do
     public_map =
       pem
       |> Key.jwk()
       |> Key.public_map()
 
     Map.merge(public_map, %{"kid" => Key.kid(pem), "use" => "sig", "alg" => alg})
+  end
+
+  defp public_jwk(jwk, alg) when is_struct(jwk, JOSE.JWK) or is_map(jwk) do
+    public = Key.public_map(jwk)
+    {:ok, kid} = Thumbprint.of_jwk(public)
+    Map.merge(public, %{"kid" => kid, "use" => "sig", "alg" => alg})
   end
 end

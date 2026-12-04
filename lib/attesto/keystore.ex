@@ -10,17 +10,17 @@ defmodule Attesto.Keystore do
       thumbprint.
 
     * **What keys may verify a presented token?** `verification_pems/0`
-      returns a list of PEMs (private or public) whose public halves are
-      trusted. With a single key this is just `[signing_pem()]`. During a
-      key rotation it carries both the outgoing and incoming keys so
-      tokens minted under either verify, and `Attesto.Token.verify/3`
-      selects the right one by the JWS header `kid`.
+      returns classical PEM keys and `verification_jwks/0` returns JWKs,
+      including RFC 9964 AKP keys. A keystore implements either or both.
+      During a rotation the combined set carries the outgoing and incoming
+      keys, and `Attesto.Token.verify/3` selects the right one by `kid`.
 
   Implementations decide *where* keys come from - an environment variable, a
   secrets manager, or a file. The legacy signing path consumes a private PEM.
   A module backed by an HSM, KMS, enclave, or other non-extractable custody
   system instead implements `Attesto.Signer` alongside this behaviour and may
-  omit `signing_pem/0`; its `verification_pems/0` still publishes public keys.
+  omit `signing_pem/0`. Its public key is included in one of the verification
+  callbacks.
 
   A FAPI deployment that uses RSA must provision every server signing and
   verification key with a modulus of at least 2048 bits. The generic keystore
@@ -28,7 +28,8 @@ defmodule Attesto.Keystore do
   own compatibility decisions.
 
   `Attesto.Keystore.Static` is a ready-made implementation for the common
-  single-key (or manually-rotated) case.
+  classical case; `Attesto.Keystore.StaticAKP` provides a configured RFC 9964
+  signing key and mixed classical/PQ verification overlap.
   """
 
   alias Attesto.{Key, SigningAlg, Thumbprint}
@@ -71,6 +72,18 @@ defmodule Attesto.Keystore do
   @callback verification_pems() :: [String.t()]
 
   @doc """
+  Public JWKs trusted to verify presented tokens.
+
+  This callback is the publication and verification path for RFC 9964 AKP
+  keys. Classical JWKs are also accepted. Private members are rejected; keep
+  private signing material behind `signing_pem/0` or `Attesto.Signer`.
+
+  A keystore may implement this callback, `verification_pems/0`, or both. The
+  combined set is de-duplicated by RFC 7638 thumbprint.
+  """
+  @callback verification_jwks() :: [map() | JOSE.JWK.t()]
+
+  @doc """
   Optional per-key JOSE algorithm metadata, keyed by RFC 7638 `kid`.
 
   When omitted, Attesto infers an algorithm from the public key type and curve:
@@ -100,8 +113,8 @@ defmodule Attesto.Keystore do
   `:not_after` is either a UTC `DateTime` or a Unix timestamp. It is operational
   metadata: JWT verification continues to use token validity and the published
   key set, while `rotation_health/2` surfaces expired or soon-to-expire keys.
-  Keys must be non-empty string `kid` values that exist in
-  `verification_pems/0`; malformed and unknown metadata fails closed.
+  Keys must be non-empty string `kid` values that exist in the combined
+  verification key set; malformed and unknown metadata fails closed.
   """
   @callback verification_key_metadata() :: %{optional(String.t()) => key_metadata()}
 
@@ -114,7 +127,7 @@ defmodule Attesto.Keystore do
   external signer's `sign/2` callback once; it may incur that signer's latency
   or cost. No token is issued and no store is changed.
 
-  The current signing key must appear in `verification_pems/0`; otherwise newly
+  The current signing key must appear in the combined verification set; otherwise newly
   issued tokens cannot be verified and the result is `:invalid`. More than one
   verification key is reported as an active overlap window. Optional
   `verification_key_metadata/0` expiry values turn expired and soon-to-expire
@@ -137,20 +150,20 @@ defmodule Attesto.Keystore do
     signing_jwk = signing_context.jwk
     {:ok, signing_kid} = Thumbprint.of_jwk(signing_jwk)
     signing_alg = signing_context.alg
-    verification_pems = verification_pems!(keystore)
-    verification_kids = Enum.map(verification_pems, &Key.kid/1)
+    verification_keys = verification_keys(keystore)
+    verification_kids = Enum.map(verification_keys, & &1.kid)
     metadata = verification_metadata(keystore)
     unknown_metadata_kids = validate_metadata!(metadata, verification_kids)
 
     keys =
-      verification_pems
-      |> Enum.map(&rotation_key(keystore, &1, signing_kid, metadata, now, warning_seconds))
+      verification_keys
+      |> Enum.map(&rotation_key(&1, signing_kid, metadata, now, warning_seconds))
       |> Enum.uniq_by(& &1.kid)
 
     issues =
       keys
       |> rotation_issues(signing_kid, signing_alg, unknown_metadata_kids)
-      |> maybe_issue(not signing_probe(signing_context, verification_pems), :signing_key_mismatch)
+      |> maybe_issue(not signing_probe(signing_context, verification_keys), :signing_key_mismatch)
 
     %{
       status: rotation_status(issues),
@@ -168,7 +181,12 @@ defmodule Attesto.Keystore do
   @spec validate!(module()) :: :ok
   def validate!(keystore) when is_atom(keystore) and not is_nil(keystore) do
     ensure_loaded!(keystore)
-    require_callback!(keystore, :verification_pems, 0)
+
+    if not function_exported?(keystore, :verification_pems, 0) and
+         not function_exported?(keystore, :verification_jwks, 0) do
+      raise ArgumentError,
+            "#{inspect(keystore)} must export verification_pems/0, verification_jwks/0, or both"
+    end
 
     signing_jwk? = function_exported?(keystore, :signing_jwk, 0)
     sign? = function_exported?(keystore, :sign, 2)
@@ -194,8 +212,47 @@ defmodule Attesto.Keystore do
     raise ArgumentError, "keystore must be a module; got #{inspect(other)}"
   end
 
+  @doc """
+  Resolve a keystore's combined verification inventory.
+
+  Each entry contains the public verification key, RFC 7638 `kid`, and trusted
+  algorithm. PEM and JWK callbacks may be used together for a classical/PQ
+  rotation window. Malformed keys and incompatible algorithm metadata raise at
+  configuration time.
+  """
+  @spec verification_keys(module()) :: [
+          %{required(:jwk) => JOSE.JWK.t() | map(), required(:kid) => String.t(), required(:alg) => String.t()}
+        ]
+  def verification_keys(keystore) when is_atom(keystore) do
+    validate!(keystore)
+
+    pem_keys =
+      keystore
+      |> verification_pems!()
+      |> Enum.map(fn pem ->
+        jwk = Key.jwk(pem)
+        verification_key!(keystore, jwk)
+      end)
+
+    jwk_keys =
+      keystore
+      |> verification_jwks!()
+      |> Enum.map(&verification_key!(keystore, &1))
+
+    (pem_keys ++ jwk_keys)
+    |> Enum.uniq_by(& &1.kid)
+  end
+
   defp verification_pems!(keystore) do
-    case keystore.verification_pems() do
+    if function_exported?(keystore, :verification_pems, 0) do
+      validate_verification_pems!(keystore, keystore.verification_pems())
+    else
+      []
+    end
+  end
+
+  defp validate_verification_pems!(keystore, value) do
+    case value do
       pems when is_list(pems) ->
         if Enum.all?(pems, &(is_binary(&1) and byte_size(&1) > 0)) do
           pems
@@ -208,6 +265,40 @@ defmodule Attesto.Keystore do
         raise ArgumentError,
               "#{inspect(keystore)}.verification_pems/0 must return a list; got #{inspect(other)}"
     end
+  end
+
+  defp verification_jwks!(keystore) do
+    if function_exported?(keystore, :verification_jwks, 0) do
+      case keystore.verification_jwks() do
+        jwks when is_list(jwks) ->
+          jwks
+
+        other ->
+          raise ArgumentError, "#{inspect(keystore)}.verification_jwks/0 must return a list; got #{inspect(other)}"
+      end
+    else
+      []
+    end
+  end
+
+  defp verification_key!(keystore, key) do
+    public = Key.public_map(key)
+    parsed = if public["kty"] == "AKP", do: public, else: JOSE.JWK.from_map(public)
+    alg = SigningAlg.for_jwk(keystore, parsed)
+
+    case Key.verification_jwk(public, alg: alg) do
+      {:ok, jwk} ->
+        {:ok, kid} = Thumbprint.of_jwk(public)
+        %{jwk: jwk, kid: kid, alg: alg}
+
+      {:error, reason} ->
+        raise ArgumentError, "invalid verification JWK: #{reason}"
+    end
+  rescue
+    error in ArgumentError -> reraise error, __STACKTRACE__
+    _error -> raise ArgumentError, "invalid verification JWK"
+  catch
+    _kind, _reason -> raise ArgumentError, "invalid verification JWK"
   end
 
   defp verification_metadata(keystore) do
@@ -236,14 +327,13 @@ defmodule Attesto.Keystore do
     |> Enum.sort()
   end
 
-  defp rotation_key(keystore, pem, signing_kid, metadata, now, warning_seconds) do
-    kid = Key.kid(pem)
+  defp rotation_key(%{kid: kid, alg: alg}, signing_kid, metadata, now, warning_seconds) do
     not_after = metadata |> Map.get(kid, %{}) |> metadata_not_after!(kid)
     current? = kid == signing_kid
 
     %{
       kid: kid,
-      alg: SigningAlg.for_key(keystore, pem),
+      alg: alg,
       current?: current?,
       not_after: not_after,
       state: key_state(current?, not_after, now, warning_seconds)
@@ -293,15 +383,14 @@ defmodule Attesto.Keystore do
   defp key_state(true, nil, _now, _warning_seconds), do: :current
   defp key_state(false, nil, _now, _warning_seconds), do: :overlap
 
-  defp signing_probe(%{signer: keystore, alg: alg, kid: kid} = context, verification_pems) do
-    case Enum.find(verification_pems, &(Key.kid(&1) == kid)) do
+  defp signing_probe(%{signer: keystore, alg: alg, kid: kid} = context, verification_keys) do
+    case Enum.find(verification_keys, &(&1.kid == kid)) do
       nil ->
         false
 
-      pem ->
+      %{jwk: public} ->
         claims = %{"attesto_rotation_health" => "signing-key-check"}
         compact = Attesto.JWS.sign_current(keystore, claims, signing_context: context)
-        public = pem |> Key.jwk() |> JOSE.JWK.to_public()
 
         match?({:ok, ^claims}, Attesto.JWS.verify_strict(compact, [{kid, alg, public}], accepted_algs: [alg]))
     end
@@ -374,13 +463,10 @@ defmodule Attesto.Keystore do
     end
   end
 
-  defp require_callback!(module, function, arity) do
-    if function_exported?(module, function, arity) do
-      :ok
-    else
-      raise ArgumentError, "#{inspect(module)} must export #{function}/#{arity}"
-    end
-  end
-
-  @optional_callbacks signing_pem: 0, key_algs: 0, signing_alg: 0, verification_key_metadata: 0
+  @optional_callbacks signing_pem: 0,
+                      verification_pems: 0,
+                      verification_jwks: 0,
+                      key_algs: 0,
+                      signing_alg: 0,
+                      verification_key_metadata: 0
 end

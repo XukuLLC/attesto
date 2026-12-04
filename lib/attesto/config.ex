@@ -15,6 +15,10 @@ defmodule Attesto.Config do
       in any real deployment).
     * `:audience` - the `aud` claim value. A non-empty string.
     * `:keystore` - a module implementing `Attesto.Keystore`.
+    * `:access_token_keystore` - optional dedicated keystore for access-token
+      minting and verification. Defaults to `:keystore`. This lets an
+      authorization server move access tokens to ML-DSA while ID tokens and
+      other client-facing artifacts remain on their registered classical key.
     * `:principal_kinds` - the non-empty list of `Attesto.PrincipalKind`
       structs this issuer serves. Their `claim_value`s must be distinct,
       and their `sub_prefix`es must be distinct, so the kind a token
@@ -33,6 +37,9 @@ defmodule Attesto.Config do
       or `nil` when presentation sessions are not configured.
     * `:status_list_store` - the issuer-side Token Status List store, or `nil`
       when credential status tracking is not configured.
+    * `:post_quantum_signatures` - explicitly permits RFC 9964 ML-DSA access
+      token verification and, in `Attesto.Plug.Authenticate`, ML-DSA DPoP proof
+      verification. Defaults to `false`; classical policy is unchanged.
 
   ## Reserved claims
 
@@ -50,6 +57,7 @@ defmodule Attesto.Config do
     :issuer,
     :audience,
     :keystore,
+    :access_token_keystore,
     :principal_kinds,
     c_nonce_store: nil,
     status_list_store: nil,
@@ -59,13 +67,15 @@ defmodule Attesto.Config do
     principal_kind_claim: "principal_kind",
     default_lifetime_seconds: 900,
     token_endpoint_path: "/oauth/token",
-    access_token_header_typ: "at+jwt"
+    access_token_header_typ: "at+jwt",
+    post_quantum_signatures: false
   ]
 
   @type t :: %__MODULE__{
           issuer: String.t(),
           audience: String.t(),
           keystore: module(),
+          access_token_keystore: module() | nil,
           c_nonce_store: module() | nil,
           status_list_store: module() | nil,
           credential_offer_store: module() | nil,
@@ -75,7 +85,8 @@ defmodule Attesto.Config do
           principal_kind_claim: String.t(),
           default_lifetime_seconds: pos_integer(),
           token_endpoint_path: String.t(),
-          access_token_header_typ: String.t() | nil
+          access_token_header_typ: String.t() | nil,
+          post_quantum_signatures: boolean()
         }
 
   # `acr` / `auth_time` are the RFC 9470 / OIDC Core authentication-context
@@ -119,11 +130,13 @@ defmodule Attesto.Config do
     validate_issuer_url!(config.issuer)
     validate_binary!(:audience, config.audience)
     validate_keystore!(config.keystore)
+    validate_optional_keystore!(:access_token_keystore, config.access_token_keystore)
     validate_principal_kind_claim!(config.principal_kind_claim)
     validate_principal_kinds!(config.principal_kinds)
     validate_lifetime!(config.default_lifetime_seconds)
     validate_token_endpoint_path!(config.token_endpoint_path)
     validate_access_token_header_typ!(config.access_token_header_typ)
+    validate_boolean!(:post_quantum_signatures, config.post_quantum_signatures)
 
     config
   end
@@ -156,6 +169,11 @@ defmodule Attesto.Config do
   @doc "Return the configured presentation-session store, if any."
   @spec presentation_session_store(t()) :: module() | nil
   def presentation_session_store(%__MODULE__{presentation_session_store: store}), do: store
+
+  @doc "Return the access-token keystore, falling back to the general server keystore."
+  @spec access_token_keystore(t()) :: module()
+  def access_token_keystore(%__MODULE__{access_token_keystore: nil, keystore: keystore}), do: keystore
+  def access_token_keystore(%__MODULE__{access_token_keystore: keystore}), do: keystore
 
   @doc """
   The canonical external URL of the token endpoint: the configured issuer
@@ -230,6 +248,21 @@ defmodule Attesto.Config do
 
   defp validate_keystore!(other),
     do: raise(ArgumentError, "Attesto.Config :keystore must be a module; got #{inspect(other)}")
+
+  defp validate_optional_keystore!(_field, nil), do: :ok
+
+  defp validate_optional_keystore!(field, module) when is_atom(module) do
+    Attesto.Keystore.validate!(module)
+  rescue
+    error in ArgumentError ->
+      reraise ArgumentError,
+              [message: "Attesto.Config #{field} is invalid: #{Exception.message(error)}"],
+              __STACKTRACE__
+  end
+
+  defp validate_optional_keystore!(field, other) do
+    raise ArgumentError, "Attesto.Config #{field} must be a module or nil; got #{inspect(other)}"
+  end
 
   defp validate_principal_kind_claim!(claim) do
     validate_binary!(:principal_kind_claim, claim)
@@ -309,6 +342,12 @@ defmodule Attesto.Config do
     raise ArgumentError,
           "Attesto.Config :access_token_header_typ must be a non-empty string or nil; " <>
             "got #{inspect(other)}"
+  end
+
+  defp validate_boolean!(_field, value) when is_boolean(value), do: :ok
+
+  defp validate_boolean!(field, other) do
+    raise ArgumentError, "Attesto.Config #{field} must be a boolean; got #{inspect(other)}"
   end
 
   defp assert_unique!(kinds, fun, label) do

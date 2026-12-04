@@ -255,7 +255,7 @@ if Code.ensure_loaded?(Plug.Conn) do
       # `verify_dpop_proof/4`. Claiming earlier would let an unauthenticated
       # request write to the replay store.
       with {:ok, scheme, token} <- authorization(conn, opts),
-           {:ok, dpop_jkt, dpop_replay_key, dpop_jti, replay_ttl} <- verify_dpop(conn, scheme, token, opts),
+           {:ok, dpop_jkt, dpop_replay_key, dpop_jti, replay_ttl} <- verify_dpop(conn, scheme, token, config, opts),
            {:ok, mtls_thumb} <- cert_thumbprint(conn, opts),
            {:ok, claims} <- verify_token(config, token, dpop_jkt, mtls_thumb, opts),
            :ok <- claim_dpop_jti(dpop_replay_key, dpop_jti, replay_ttl, opts) do
@@ -519,10 +519,10 @@ if Code.ensure_loaded?(Plug.Conn) do
     # Only a DPoP-scheme request carries a proof. A Bearer request is not
     # DPoP-bound here; if the token itself demands DPoP, Token.verify
     # returns :dpop_proof_required and we surface it as invalid_token.
-    defp verify_dpop(conn, :dpop, token, opts) do
+    defp verify_dpop(conn, :dpop, token, config, opts) do
       case get_req_header(conn, "dpop") do
         [proof] ->
-          verify_dpop_proof(conn, proof, token, opts)
+          verify_dpop_proof(conn, proof, token, config, opts)
 
         _ ->
           {:dpop_error, :missing_proof}
@@ -535,7 +535,7 @@ if Code.ensure_loaded?(Plug.Conn) do
     # not validated against anything and an mTLS- or bearer-bound token
     # could be shipped alongside an arbitrary proof. Reject it and steer
     # the client to the DPoP scheme rather than ignoring the header.
-    defp verify_dpop(conn, :bearer, _token, _opts) do
+    defp verify_dpop(conn, :bearer, _token, _config, _opts) do
       case get_req_header(conn, "dpop") do
         [_ | _] -> {:dpop_error, :dpop_scheme_required}
         _ -> {:ok, nil, nil, nil, nil}
@@ -572,11 +572,11 @@ if Code.ensure_loaded?(Plug.Conn) do
     # authenticates and is then refused a step-up challenge (RFC 9470) has
     # still had its proof claimed, because by then the proof HAS been used
     # against a valid token and must not be replayable.
-    defp verify_dpop_proof(conn, proof, token, opts) do
+    defp verify_dpop_proof(conn, proof, token, config, opts) do
       if accepts_dpop?(opts) do
         case htu(conn, opts) do
           {:ok, http_uri} ->
-            verify_dpop_signature(conn, proof, token, http_uri, opts)
+            verify_dpop_signature(conn, proof, token, http_uri, config, opts)
 
           {:error, reason} ->
             {:dpop_error, reason}
@@ -586,9 +586,10 @@ if Code.ensure_loaded?(Plug.Conn) do
       end
     end
 
-    defp verify_dpop_signature(conn, proof, token, http_uri, opts) do
+    defp verify_dpop_signature(conn, proof, token, http_uri, config, opts) do
       verify_opts =
         [http_method: conn.method, http_uri: http_uri, access_token: token]
+        |> put_opt(:post_quantum, post_quantum_signatures?(config))
         |> put_opt(:nonce_check, Keyword.get(opts, :nonce_check))
         |> put_opt(:now, Keyword.get(opts, :now))
         |> put_opt(:max_age_seconds, Keyword.get(opts, :dpop_max_age_seconds))
@@ -606,6 +607,9 @@ if Code.ensure_loaded?(Plug.Conn) do
           {:dpop_error, reason}
       end
     end
+
+    defp post_quantum_signatures?(%Attesto.Config{post_quantum_signatures: enabled}), do: enabled
+    defp post_quantum_signatures?(_custom_verifier_config), do: false
 
     # Claim the proof's replay identity (the opaque, namespaced `replay_key`),
     # now that the token behind it is known to be valid. The raw `jti` rides

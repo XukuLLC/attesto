@@ -8,6 +8,7 @@ defmodule Attesto.MixProject do
   alias Attesto.DPoP.Proof
   alias Attesto.DPoP.ReplayCache
   alias Attesto.Keystore.Static
+  alias Attesto.Keystore.StaticAKP
   alias Attesto.Plug.Authenticate
   alias Attesto.Plug.OAuthError
   alias Attesto.Plug.RequireScopes
@@ -18,7 +19,7 @@ defmodule Attesto.MixProject do
   alias Attesto.Test.DPoPVerifier, as: TestDPoPVerifier
   alias Attesto.Test.LogMessages
 
-  @version "2.34.0"
+  @version "2.35.0"
   @url "https://github.com/XukuLLC/attesto"
   @maintainers ["Neil Berkman"]
 
@@ -175,7 +176,7 @@ defmodule Attesto.MixProject do
         "Sender-constraint": [Attesto.DPoP, Proof, ReplayCache, Attesto.MTLS],
         Scopes: [Attesto.Scope],
         Metadata: [Attesto.JWKS, Attesto.Discovery],
-        Keys: [Attesto.Keystore, Attesto.Signer, Static, Attesto.Key, Attesto.Did],
+        Keys: [Attesto.Keystore, Attesto.Signer, Static, StaticAKP, Attesto.Key, Attesto.Did],
         Cryptography: [Attesto.MLDSA, Attesto.X509],
         Observability: [Attesto.Telemetry, Attesto.CryptoAudit],
         Shared: [

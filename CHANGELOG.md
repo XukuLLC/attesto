@@ -6,6 +6,30 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [2.35.0] - 2026-12-03
+
+### Added
+
+- `Attesto.MLDSA.generate_key/2`, `Attesto.MLDSA.import_pem/2`, and
+  `mix attesto.mldsa.generate` provide a supported OpenSSL-backed path from
+  seed-retaining PKCS#8/SPKI keys to canonical RFC 9964 private/public JWKs.
+- `c:Attesto.Keystore.verification_jwks/0` and
+  `Attesto.Keystore.verification_keys/1` support mixed PEM/JWK rotation.
+  `Attesto.Keystore.StaticAKP` signs with a configured ML-DSA seed JWK while
+  retaining outgoing classical verification PEMs.
+- `Attesto.Config.post_quantum_signatures` explicitly enables ML-DSA access
+  token verification without widening the classical default.
+- `Attesto.Config.access_token_keystore` optionally separates access-token
+  signing and verification from ID tokens and other server-signed artifacts;
+  config-derived JWKS publish both inventories.
+- `Attesto.Test.DPoP` accepts AKP keys and can generate ML-DSA proof fixtures
+  through the same OpenSSL-backed path.
+
+### Changed
+
+- Token verification, JWKS publication, signing-algorithm metadata, rotation
+  health, and crypto audit now consume the combined PEM/JWK key inventory.
+
 ## [2.34.0] - 2026-12-03
 
 ### Added

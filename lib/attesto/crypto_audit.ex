@@ -126,8 +126,9 @@ defmodule Attesto.CryptoAudit do
     health = Keystore.rotation_health(keystore, health_opts)
 
     keys =
-      keystore.verification_pems()
-      |> Enum.map(&key_report(keystore, &1))
+      keystore
+      |> Keystore.verification_keys()
+      |> Enum.map(&key_report/1)
       |> Enum.uniq_by(& &1.kid)
 
     %{module: keystore, rotation: health, keys: keys}
@@ -137,13 +138,11 @@ defmodule Attesto.CryptoAudit do
     raise ArgumentError, ":keystore must be a module; got #{inspect(other)}"
   end
 
-  defp key_report(keystore, pem) do
-    jwk = Key.jwk(pem)
-    {_metadata, fields} = JOSE.JWK.to_public_map(jwk)
-    alg = SigningAlg.for_jwk(keystore, jwk)
+  defp key_report(%{jwk: jwk, kid: kid, alg: alg}) do
+    fields = Key.public_map(jwk)
 
     %{
-      kid: Key.kid(pem),
+      kid: kid,
       alg: alg,
       key_type: fields["kty"],
       curve: fields["crv"],
