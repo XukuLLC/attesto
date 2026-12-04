@@ -34,6 +34,10 @@ defmodule Attesto.SigningAlg do
   @spec post_quantum_algs() :: [alg()]
   def post_quantum_algs, do: @post_quantum_algs
 
+  @doc false
+  @spec post_quantum_alg?(term()) :: boolean()
+  def post_quantum_alg?(alg), do: alg in @post_quantum_algs
+
   @fapi_algs ~w(PS256 ES256 EdDSA Ed25519)
   @fapi_min_rsa_modulus_bits 2048
 
@@ -284,13 +288,10 @@ defmodule Attesto.SigningAlg do
   """
   @spec keystore_algs(module()) :: [alg()]
   def keystore_algs(keystore) when is_atom(keystore) do
-    if exports?(keystore, :verification_pems, 0) do
-      keystore.verification_pems()
-      |> Enum.map(&for_key(keystore, &1))
-      |> Enum.uniq()
-    else
-      []
-    end
+    keystore
+    |> Attesto.Keystore.verification_keys()
+    |> Enum.map(& &1.alg)
+    |> Enum.uniq()
   rescue
     _ -> []
   end

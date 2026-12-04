@@ -8,6 +8,8 @@ defmodule Attesto.Keystore.Static do
         signing_pem: System.fetch_env!("OAUTH_SIGNING_PRIVATE_KEY_PEM"),
         # optional; defaults to [signing_pem] when omitted
         verification_pems: [current_pem, previous_pem],
+        # optional; combined with verification_pems for AKP rotation overlap
+        verification_jwks: [mldsa_public_jwk],
         # optional; RSA defaults to RS256, EC/OKP infer from curve
         signing_alg: "PS256",
         key_algs: %{current_kid => "PS256", previous_kid => "RS256"}
@@ -20,6 +22,10 @@ defmodule Attesto.Keystore.Static do
   During a rotation, set `verification_pems` to both the new and old keys
   while `signing_pem` points at the new one; once no live tokens were
   minted under the old key, drop it from the list.
+
+  `verification_jwks` is additive and accepts public JWK maps. This permits a
+  classical signing key to publish and trust an incoming RFC 9964 AKP key
+  before the signing cutover.
 
   Hosts with their own resolution (a secrets manager, a fail-fast boot
   check, an HSM) implement `Attesto.Keystore` directly instead of using
@@ -81,6 +87,15 @@ defmodule Attesto.Keystore.Static do
         #{inspect(__MODULE__)} :verification_pems must be a list of PEM strings \
         (or omitted to default to the signing key); got #{inspect(other)}.
         """
+    end
+  end
+
+  @impl true
+  def verification_jwks do
+    case fetch(:verification_jwks) do
+      nil -> []
+      jwks when is_list(jwks) -> jwks
+      other -> raise ArgumentError, "#{inspect(__MODULE__)} :verification_jwks must be a list; got #{inspect(other)}."
     end
   end
 

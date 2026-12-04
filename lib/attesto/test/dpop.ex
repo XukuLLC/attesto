@@ -23,8 +23,8 @@ defmodule Attesto.Test.DPoP do
 
   ## Proof key
 
-  Every function takes the client's DPoP key as a `%JOSE.JWK{}` (generate
-  one with `generate_key/1`, or supply your own EC/RSA/OKP key). The proof
+  Every function takes the client's DPoP key as a JWK (generate one with
+  `generate_key/1`, or supply your own EC/RSA/OKP/AKP key). The proof
   embeds only the key's **public** half in its protected header, as
   RFC 9449 §4.2 requires; `Attesto.DPoP.verify_proof/2` rejects any header
   carrying private-key material.
@@ -59,6 +59,7 @@ defmodule Attesto.Test.DPoP do
   alias Attesto.Config
   alias Attesto.DPoP
   alias Attesto.DPoP.Proof
+  alias Attesto.MLDSA
   alias Attesto.Secret
   alias Attesto.SigningAlg
   alias Attesto.Token
@@ -80,13 +81,18 @@ defmodule Attesto.Test.DPoP do
   @doc """
   Generate a fresh DPoP proof key.
 
-  Defaults to an EC P-256 key (`ES256`), the smallest of the algorithms
-  `Attesto.DPoP` accepts. Pass a `JOSE.JWK.generate_key/1` spec to choose
-  another, e.g. `generate_key({:rsa, 2048})`.
+  Defaults to an EC P-256 key (`ES256`). Pass a `JOSE.JWK.generate_key/1`
+  spec to choose another classical key, or an RFC 9964 algorithm string such
+  as `"ML-DSA-65"`. ML-DSA generation uses OpenSSL 3.5 or later; pass
+  `{:mldsa, alg, openssl_path}` to select its executable.
   """
-  @spec generate_key(term()) :: JOSE.JWK.t()
+  @spec generate_key(term()) :: JOSE.JWK.t() | map()
   def generate_key(spec \\ {:ec, "P-256"}) do
-    JOSE.JWK.generate_key(spec)
+    case spec do
+      alg when alg in ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"] -> generate_mldsa!(alg, [])
+      {:mldsa, alg, openssl} -> generate_mldsa!(alg, openssl: openssl)
+      classical -> JOSE.JWK.generate_key(classical)
+    end
   end
 
   @doc """
@@ -104,9 +110,9 @@ defmodule Attesto.Test.DPoP do
   `mint/3` returns an error, since a fixture that fails to mint is a test
   bug, not a condition under test.
   """
-  @spec mint_access_token(Config.t(), Token.principal(), JOSE.JWK.t(), Token.mint_opts()) ::
+  @spec mint_access_token(Config.t(), Token.principal(), JOSE.JWK.t() | map(), Token.mint_opts()) ::
           {String.t(), Token.token_response()}
-  def mint_access_token(%Config{} = config, principal, %JOSE.JWK{} = jwk, opts \\ []) do
+  def mint_access_token(%Config{} = config, principal, jwk, opts \\ []) when is_map(jwk) do
     jkt = DPoP.compute_jkt(public_jwk(jwk))
 
     case Token.mint(config, principal, Keyword.put(opts, :dpop_jkt, jkt)) do
@@ -146,8 +152,8 @@ defmodule Attesto.Test.DPoP do
       algorithm accepted by `Attesto.DPoP.allowed_algs/0`, including RFC 9864
       `Ed25519` or `Ed448` when the configured JOSE backend supports it.
   """
-  @spec proof(JOSE.JWK.t(), String.t(), String.t(), keyword()) :: String.t()
-  def proof(%JOSE.JWK{} = jwk, htm, htu, opts \\ []) when is_binary(htm) and is_binary(htu) and is_list(opts) do
+  @spec proof(JOSE.JWK.t() | map(), String.t(), String.t(), keyword()) :: String.t()
+  def proof(jwk, htm, htu, opts \\ []) when is_map(jwk) and is_binary(htm) and is_binary(htu) and is_list(opts) do
     case Proof.build(jwk, htm, htu, opts) do
       {:ok, proof} ->
         proof
@@ -169,9 +175,9 @@ defmodule Attesto.Test.DPoP do
   `ath` despite the token being presented, which the verifier rejects with
   `:missing_ath`).
   """
-  @spec invalid_proof(JOSE.JWK.t(), flaw(), String.t(), String.t(), keyword()) :: String.t()
-  def invalid_proof(%JOSE.JWK{} = jwk, flaw, htm, htu, opts \\ [])
-      when is_binary(htm) and is_binary(htu) and is_list(opts) do
+  @spec invalid_proof(JOSE.JWK.t() | map(), flaw(), String.t(), String.t(), keyword()) :: String.t()
+  def invalid_proof(jwk, flaw, htm, htu, opts \\ [])
+      when is_map(jwk) and is_binary(htm) and is_binary(htu) and is_list(opts) do
     sign(jwk, flawed_payload(flaw, htm, htu, opts), opts)
   end
 
@@ -235,24 +241,16 @@ defmodule Attesto.Test.DPoP do
   # Preserve the protected header verbatim and embed only the public key.
   # PSS signing pins the JWA salt/MGF1 instead of backend-specific defaults.
   defp sign(jwk, payload, opts) do
-    pub = public_jwk(jwk)
     alg = Keyword.get(opts, :alg, SigningAlg.infer(jwk))
-    alg = validate_dpop_alg!(alg, jwk)
-    header = %{"typ" => @proof_typ, "alg" => alg, "jwk" => public_jwk_map(pub)}
-
-    if alg in ["PS256", "PS384", "PS512"] do
-      Attesto.JWS.sign_compact_jwk(jwk, header, payload)
-    else
-      signed = JOSE.JWS.sign(jwk, JSON.encode!(payload), header)
-      {_protected, compact} = JOSE.JWS.compact(signed)
-      compact
-    end
+    alg = validate_dpop_alg!(alg, jwk, opts)
+    header = %{"typ" => @proof_typ, "alg" => alg, "jwk" => public_jwk(jwk)}
+    Attesto.JWS.sign_compact_jwk(jwk, header, payload)
   end
 
-  defp public_jwk(jwk), do: JOSE.JWK.to_public(jwk)
+  defp public_jwk(jwk), do: Attesto.Key.public_map(jwk)
 
-  defp validate_dpop_alg!(alg, jwk) when is_binary(alg) do
-    if alg not in DPoP.allowed_algs() do
+  defp validate_dpop_alg!(alg, jwk, opts) when is_binary(alg) do
+    if alg not in DPoP.allowed_algs(opts) do
       raise ArgumentError, "unsupported DPoP signing algorithm #{inspect(alg)} for the configured JOSE backend"
     end
 
@@ -264,9 +262,11 @@ defmodule Attesto.Test.DPoP do
     end
   end
 
-  defp public_jwk_map(pub) do
-    {_modules, map} = JOSE.JWK.to_map(pub)
-    map
+  defp generate_mldsa!(alg, opts) do
+    case MLDSA.generate_key(alg, opts) do
+      {:ok, jwk} -> jwk
+      {:error, reason} -> raise ArgumentError, "could not generate #{alg} DPoP key: #{reason}"
+    end
   end
 
   defp generate_jti do

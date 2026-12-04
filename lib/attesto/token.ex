@@ -71,7 +71,6 @@ defmodule Attesto.Token do
   alias Attesto.Claims
   alias Attesto.Config
   alias Attesto.JWS
-  alias Attesto.Key
   alias Attesto.NumericDate
   alias Attesto.Options
   alias Attesto.PairwiseSubject
@@ -631,7 +630,7 @@ defmodule Attesto.Token do
   # The shared signer emits the protected header verbatim, including the
   # deliberate no-typ case for refresh tokens.
   defp sign(config, claims) do
-    JWS.sign_current(config.keystore, claims, typ: access_token_header_typ(config, claims))
+    JWS.sign_current(Config.access_token_keystore(config), claims, typ: access_token_header_typ(config, claims))
   end
 
   # RFC 9068 §2.1: an OAuth JWT access token SHOULD carry the JOSE header
@@ -678,15 +677,27 @@ defmodule Attesto.Token do
   # which is safe - they are all ours.
   @doc false
   def verify_against_trusted(config, jwt, header) do
-    JWS.verify_trusted(jwt, header, config.keystore.verification_pems(),
-      malformed_key: :raise,
-      candidate_builder: fn pem ->
-        {Key.kid(pem), SigningAlg.for_key(config.keystore, pem), Key.jwk(pem)}
-      end,
+    trusted =
+      config
+      |> Config.access_token_keystore()
+      |> Attesto.Keystore.verification_keys()
+      |> Enum.map(fn %{kid: kid, alg: alg, jwk: jwk} -> {kid, alg, jwk} end)
+
+    JWS.verify_trusted(jwt, header, trusted,
+      candidate_builder: fn candidate -> candidate end,
+      accepted_algs: trusted_algorithms(config, trusted),
+      post_quantum: config.post_quantum_signatures,
       terminal_error: :invalid_signature,
       malformed_result: :halt,
       malformed_error: :invalid_token
     )
+  end
+
+  defp trusted_algorithms(config, trusted) do
+    trusted
+    |> Enum.flat_map(fn {_kid, alg, jwk} -> SigningAlg.verification_algs(alg, jwk) end)
+    |> Enum.reject(&(SigningAlg.post_quantum_alg?(&1) and not config.post_quantum_signatures))
+    |> Enum.uniq()
   end
 
   # ----- internal: confirmation -----

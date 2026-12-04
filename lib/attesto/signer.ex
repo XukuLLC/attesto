@@ -22,8 +22,8 @@ defmodule Attesto.Signer do
   does not implement this behaviour, Attesto continues to read its
   `signing_pem/0` and uses the established in-process JOSE path. A
   non-extractable implementation supplies `signing_jwk/0` and `sign/2` while
-  retaining `verification_pems/0` (with public PEMs) for verification and JWKS
-  publication.
+  publishing public keys through `verification_pems/0`,
+  `verification_jwks/0`, or both.
 
   A signer using an algorithm that cannot be inferred from its public key,
   such as `PS256`, also implements the optional `c:Attesto.Keystore.signing_alg/0`

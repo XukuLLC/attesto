@@ -49,6 +49,78 @@ and public keystore metadata. It does not print private key material. Treat the
 result as an inventory, not as certification of FIPS status or protocol
 interoperability.
 
+## Generate an RFC 9964 key
+
+OTP's native ML-DSA generator currently returns an expanded private key. RFC
+9964 instead encodes the 32-byte FIPS 204 seed, so an expanded key must not be
+relabeled as an AKP `priv` value. Generate standard PKCS#8/SPKI keys with
+OpenSSL 3.5 or later and let Attesto convert and cross-check them:
+
+```console
+mix attesto.mldsa.generate \
+  --alg ML-DSA-65 \
+  --private-out /run/secrets/attesto-mldsa-private.jwk.json \
+  --public-out config/attesto-mldsa-public.jwk.json
+```
+
+The task refuses to overwrite either path. It writes the private JWK as `0600`
+and the public JWK as `0644`, and verifies that the public key matches the seed
+before returning. Load the private JSON from secret storage; do not commit it
+or place it in application logs.
+
+Programmatic and test-only generation is available as
+`Attesto.MLDSA.generate_key/2`. `Attesto.MLDSA.import_pem/2` converts an
+existing matching PKCS#8/SPKI pair.
+
+## Authorization-server rotation
+
+Use four deploy phases. Each phase is independently reversible.
+
+1. **Publish:** keep the classical signer primary and add the ML-DSA public JWK
+   to `Attesto.Keystore.Static`:
+
+   ```elixir
+   config :attesto, Attesto.Keystore.Static,
+     signing_pem: rsa_private_pem,
+     verification_pems: [rsa_public_pem],
+     verification_jwks: [mldsa_public_jwk]
+   ```
+
+2. **Verify:** enable `post_quantum_signatures: true` in `Attesto.Config` only
+   after every resource server in the lane accepts RFC 9964 and has refreshed
+   the overlapping JWKS.
+3. **Sign:** install `Attesto.Keystore.StaticAKP` as the dedicated access-token
+   keystore, while retaining the outgoing classical public PEM. Keep the
+   general `keystore` classical so ID tokens, JARM, logout tokens, and signed
+   introspection remain on algorithms their clients registered:
+
+   ```elixir
+   config :attesto, Attesto.Keystore.StaticAKP,
+     signing_jwk: mldsa_private_jwk,
+     verification_jwks: [mldsa_public_jwk],
+     verification_pems: [rsa_public_pem]
+
+   Attesto.Config.new(
+     # existing issuer, audience, and principal kinds
+     keystore: MyApp.ClassicalServerKeystore,
+     access_token_keystore: Attesto.Keystore.StaticAKP,
+     post_quantum_signatures: true
+   )
+   ```
+
+4. **Retire:** remove the classical verification key only after the maximum
+   token lifetime, clock-skew allowance, JWKS cache lifetime, and rollback
+   window have all elapsed.
+
+At every phase, check `Attesto.Keystore.rotation_health/1`, published JWKS, and
+a real mint/verify transaction. `Attesto.JWKS.from_config/1` publishes both
+the general and access-token key inventories. The config flag does not widen
+FAPI client authentication or request-object algorithm policy.
+
+For host tests, `Attesto.Test.DPoP.generate_key("ML-DSA-65")` creates an AKP
+proof key, and the proof builder/verifier still require
+`post_quantum: true` explicitly.
+
 ## Compliance lanes
 
 Use an explicit lane for each peer or endpoint:

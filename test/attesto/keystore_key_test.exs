@@ -159,4 +159,26 @@ defmodule Attesto.KeystoreKeyTest do
       end
     end
   end
+
+  describe "Keystore.Static.verification_jwks/0" do
+    test "defaults to an empty additive JWK set" do
+      pem = Factory.rsa_pem()
+      Application.put_env(:attesto, Static, signing_pem: pem)
+      on_exit(fn -> Application.delete_env(:attesto, Static) end)
+
+      assert Static.verification_jwks() == []
+    end
+
+    test "returns configured public JWKs and rejects a non-list" do
+      pem = Factory.rsa_pem()
+      public = JOSE.JWK.generate_key({:ec, "P-256"}) |> Key.public_map()
+      Application.put_env(:attesto, Static, signing_pem: pem, verification_jwks: [public])
+      on_exit(fn -> Application.delete_env(:attesto, Static) end)
+
+      assert Static.verification_jwks() == [public]
+
+      Application.put_env(:attesto, Static, signing_pem: pem, verification_jwks: public)
+      assert_raise ArgumentError, ~r/:verification_jwks must be a list/, &Static.verification_jwks/0
+    end
+  end
 end
