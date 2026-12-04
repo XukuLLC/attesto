@@ -245,6 +245,7 @@ defmodule Attesto.Telemetry do
   @introspection_refresh_store_failure [:attesto, :introspection, :refresh_store_failed]
   @dpop_replay [:attesto, :dpop, :replay_detected]
   @sender_constraint_mismatch [:attesto, :token, :sender_constraint_mismatch]
+  @max_client_id_bytes 256
 
   @doc "Every event this library emits, for `:telemetry.attach_many/4`."
   @spec events() :: [[atom()]]
@@ -258,6 +259,25 @@ defmodule Attesto.Telemetry do
       @dpop_replay,
       @sender_constraint_mismatch
     ]
+
+  @doc """
+  Sanitizes a `client_id` for use as telemetry metadata.
+
+  Accepted identifiers are non-blank, valid UTF-8 strings of at most 256
+  bytes without C0/C1 controls, Unicode line separators, or bidirectional
+  formatting controls. The returned value is suitable as a structured
+  telemetry value, but it is not quoted or escaped for any log format. A
+  handler that renders metadata into text must still escape it for that sink.
+  """
+  @spec sanitize_client_id(term()) :: {:ok, String.t()} | :error
+  def sanitize_client_id(value)
+      when is_binary(value) and byte_size(value) > 0 and byte_size(value) <= @max_client_id_bytes do
+    if String.valid?(value) and String.trim(value) != "" and safe_client_id_codepoints?(value),
+      do: {:ok, value},
+      else: :error
+  end
+
+  def sanitize_client_id(_value), do: :error
 
   @doc false
   @spec connect_attempt(non_neg_integer(), map()) :: :ok
@@ -309,6 +329,19 @@ defmodule Attesto.Telemetry do
       client_id: Map.get(claims, "client_id")
     })
   end
+
+  defp safe_client_id_codepoints?(<<>>), do: true
+
+  defp safe_client_id_codepoints?(<<codepoint::utf8, rest::binary>>) do
+    not forbidden_client_id_codepoint?(codepoint) and safe_client_id_codepoints?(rest)
+  end
+
+  defp forbidden_client_id_codepoint?(codepoint) when codepoint < 0x20, do: true
+  defp forbidden_client_id_codepoint?(codepoint) when codepoint in 0x7F..0x9F, do: true
+  defp forbidden_client_id_codepoint?(codepoint) when codepoint in [0x061C, 0x200E, 0x200F], do: true
+  defp forbidden_client_id_codepoint?(codepoint) when codepoint in 0x2028..0x202E, do: true
+  defp forbidden_client_id_codepoint?(codepoint) when codepoint in 0x2066..0x2069, do: true
+  defp forbidden_client_id_codepoint?(_codepoint), do: false
 
   # No catch here, deliberately.
   #
