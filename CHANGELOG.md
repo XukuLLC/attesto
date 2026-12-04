@@ -6,6 +6,16 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [2.36.0] - 2026-12-04
+
+### Added
+
+- `Attesto.Telemetry.sanitize_client_id/1` provides one bounded sanitizer for
+  client identifiers carried as structured telemetry metadata. It rejects
+  blank or invalid UTF-8, C0/C1 controls, Unicode line separators, and
+  bidirectional formatting controls, while documenting that telemetry values
+  still require sink-specific escaping when rendered into text.
+
 ## [2.35.0] - 2026-12-03
 
 ### Added

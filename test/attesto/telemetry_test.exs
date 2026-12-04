@@ -47,6 +47,45 @@ defmodule Attesto.TelemetryTest do
     end
   end
 
+  describe "sanitize_client_id/1" do
+    test "accepts bounded identifiers as structured telemetry values" do
+      assert {:ok, "client-123"} = Telemetry.sanitize_client_id("client-123")
+
+      assert {:ok, "client name=\"quoted\"\\path"} =
+               Telemetry.sanitize_client_id("client name=\"quoted\"\\path")
+
+      identifier = String.duplicate("a", 256)
+      assert {:ok, ^identifier} = Telemetry.sanitize_client_id(identifier)
+    end
+
+    test "rejects blank, oversized, invalid, control, line-separator, and bidi values" do
+      for value <- [
+            "",
+            "   ",
+            String.duplicate("a", 257),
+            <<0xFF, 0xFE>>,
+            "a\0b",
+            "a\tb",
+            "a\nb",
+            "a\rb",
+            "a\u0085b",
+            "a\u2028b",
+            "a\u2029b",
+            "a\u061Cb",
+            "a\u200Eb",
+            "a\u200Fb",
+            "a\u202Ab",
+            "a\u202Eb",
+            "a\u2066b",
+            "a\u2069b",
+            nil,
+            123
+          ] do
+        assert :error = Telemetry.sanitize_client_id(value)
+      end
+    end
+  end
+
   describe "[:attesto, :refresh_token, :rotation_state_failed]" do
     defmodule RetryStateUnavailableStore do
       @moduledoc false
