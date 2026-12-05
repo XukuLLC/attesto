@@ -14,6 +14,16 @@ defaults in a minor release.
   `Attesto.Plug.Authenticate` exposes the same policy as `:dpop_algs` and
   derives challenges and protected-resource metadata from the exact effective
   list.
+- RFC 10073 Composite ML-DSA X.509 path verification for all 18 registered
+  algorithm identifiers. Verification is fail-closed, requires
+  `post_quantum: true`, verifies both signature components, and enforces the
+  RFC's fixed context labels, exact key and signature encodings, and
+  traditional-component parameters. Composite CA and intermediate keys may
+  authenticate classical or pure ML-DSA leaves; composite leaf keys remain
+  rejected because RFC 10073 does not define a JOSE public-key representation.
+- Official RFC 10073 certificate and message-signature vectors, plus a
+  reproducible integration chain, exercise the supported algorithm mappings
+  and caller-visible X.509 path behavior.
 
 ### Security
 

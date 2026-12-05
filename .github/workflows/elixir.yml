@@ -135,6 +135,7 @@ jobs:
           test/attesto/mldsa_dpop_wire_size_test.exs
           test/attesto/mldsa_expanded_key_tamper_test.exs
           test/attesto/mldsa_interop_test.exs
+          test/attesto/x509_composite_ml_dsa_test.exs
           test/attesto/x509_mldsa_test.exs
           test/attesto/x509_mldsa_fixture_provenance_test.exs
           test/mix/tasks/attesto_mldsa_generate_test.exs

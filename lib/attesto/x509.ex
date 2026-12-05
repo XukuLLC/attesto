@@ -17,15 +17,33 @@ defmodule Attesto.X509 do
   Each certificate in the selected path, including its trust anchor, must
   have an `rsaEncryption` key of at least 2048 bits with NULL or absent
   parameters, an `id-ecPublicKey` key on P-256, P-384 or P-521, an Ed25519 or
-  Ed448 key, or a pure ML-DSA-44, ML-DSA-65 or ML-DSA-87 key encoded according
-  to RFC 9881. Certificate signatures must use RSA PKCS#1 v1.5 or ECDSA with
+  Ed448 key, a pure ML-DSA-44, ML-DSA-65 or ML-DSA-87 key encoded according
+  to RFC 9881, or an RFC 10073 Composite ML-DSA key. Certificate signatures
+  must use RSA PKCS#1 v1.5 or ECDSA with
   SHA-256, SHA-384 or SHA-512, RSASSA-PSS with one of those digests and matching
-  MGF1 digest, Ed25519 or Ed448, or pure ML-DSA. ML-DSA verification requires
-  an OTP and crypto backend with ML-DSA support; unsupported runtimes reject
-  such paths without returning an unverified key. ML-DSA path acceptance is
-  also disabled by default and requires the explicit `post_quantum: true`
-  verification option. `valid_trust_anchors?/1` still recognizes conforming
-  ML-DSA certificates so hosts can inventory anchors before enabling them.
+  MGF1 digest, Ed25519 or Ed448, pure ML-DSA, or RFC 10073 Composite ML-DSA.
+  ML-DSA verification requires an OTP and crypto backend with ML-DSA support;
+  unsupported runtimes reject such paths without returning an unverified key.
+  ML-DSA path acceptance is also disabled by default and requires the explicit
+  `post_quantum: true` verification option. RFC 10073 verification additionally
+  uses an OpenSSL 3.5 or later
+  executable selected by `:openssl` (default `"openssl"`) because OTP 29 does
+  not expose the non-empty ML-DSA context required by the RFC. OpenSSL must
+  support ML-DSA and `pkeyutl`'s `context-string` option. It is invoked without
+  a shell, with bounded output and runtime, and a missing capability rejects
+  the path. One external-verification time budget is shared across candidate
+  anchors. `valid_trust_anchors?/1` still recognizes conforming post-quantum
+  certificates so hosts can inventory anchors before enabling them. Composite
+  signatures provide EUF-CMA when at least one component remains EUF-CMA
+  secure and the pre-hash is collision resistant, but do not preserve pure
+  ML-DSA's quantum SUF-CMA property; RFC 10073 Section 10.4 recommends narrow
+  application profiles rather than broad algorithm negotiation.
+
+  RFC 10073 does not define a JOSE representation for composite public keys.
+  Composite CA keys and signatures are supported, but a composite leaf key is
+  rejected instead of returning one component as if it represented the whole
+  key. A traditional or pure ML-DSA leaf under a composite CA still returns its
+  ordinary public JWK.
 
   Each extension OID may appear at most once per certificate (RFC 5280 §4.2).
   A leaf with `cA` set to `TRUE` in `basicConstraints` is eligible only when
@@ -72,6 +90,8 @@ defmodule Attesto.X509 do
   revocation remain the caller's responsibility.
   """
 
+  alias Attesto.X509.CompositeMLDSA
+
   require Record
 
   @records Record.extract_all(from_lib: "public_key/include/public_key.hrl")
@@ -96,6 +116,7 @@ defmodule Attesto.X509 do
   @max_cert_bytes 65_536
   @max_chain_length 8
   @max_trust_anchors 64
+  @composite_verification_timeout 5_000
   @extended_key_usage_oid {2, 5, 29, 37}
   @key_usage_oid {2, 5, 29, 15}
   @basic_constraints_oid {2, 5, 29, 19}
@@ -158,6 +179,7 @@ defmodule Attesto.X509 do
           | {:certificate_trust, ([binary()] -> :ok | {:error, term()})}
           | {:purpose, :generic | :mdoc_issuer}
           | {:post_quantum, boolean()}
+          | {:openssl, String.t()}
           | {:haip, boolean()}
 
   @doc "Maximum accepted DER certificate size in bytes."
@@ -198,7 +220,8 @@ defmodule Attesto.X509 do
   Options are `:trusted_certificates` (required), `:certificate_trust` (an
   optional function receiving the DER chain and returning `:ok` to allow it),
   `:purpose` (`:generic` or `:mdoc_issuer`), `:post_quantum` (default `false`),
-  and `:haip` (default `false`). ML-DSA paths require `post_quantum: true`.
+  `:openssl` (default `"openssl"`), and `:haip` (default `false`). ML-DSA and
+  Composite ML-DSA paths require `post_quantum: true`.
   Path validation and signing-key checks precede the callback. A rejection is
   `:untrusted_certificate`; malformed inputs or raised/thrown failures may
   return `:invalid_certificate`. No unverified key is returned.
@@ -209,7 +232,10 @@ defmodule Attesto.X509 do
          anchors = Keyword.get(opts, :trusted_certificates),
          true <- bounded_anchors?(anchors),
          :ok <- profile_chain(chain, anchors, opts),
-         anchor when is_binary(anchor) <- Enum.find(anchors, &valid_path?(&1, chain, opts)),
+         deadline = System.monotonic_time(:millisecond) + @composite_verification_timeout,
+         verification_opts = Keyword.put(opts, :composite_verification_deadline, deadline),
+         anchor when is_binary(anchor) <-
+           anchors |> Enum.uniq() |> Enum.find(&valid_path?(&1, chain, verification_opts)),
          {:ok, key} <- leaf_public_key(hd(chain)),
          :ok <- host_policy(chain, Keyword.get(opts, :certificate_trust)) do
       {:ok, %{public_key: key, authority_key_identifiers: authority_key_identifiers(chain), trust_anchor: anchor}}
@@ -335,10 +361,23 @@ defmodule Attesto.X509 do
 
       certs_in_path = Enum.uniq([anchor | path_to_leaf])
 
-      Enum.all?(certs_in_path, &certificate_policy_allowed?/1) and
-        post_quantum_path_allowed?(certs_in_path, opts) and
-        validate_anchored_path(anchor, path_to_leaf, purpose) and
-        dns_constraints_hold_for_uri_sans?(anchor, path_to_leaf)
+      openssl = Keyword.get(opts, :openssl, "openssl")
+      deadline = Keyword.fetch!(opts, :composite_verification_deadline)
+
+      with true <- issuer_subject_chain_matches?(anchor, path_to_leaf),
+           true <- Enum.all?(certs_in_path, &certificate_policy_allowed?/1),
+           true <- post_quantum_path_allowed?(certs_in_path, opts),
+           {:ok, surrogate_anchor, surrogate_path, verified_composite_signatures} <-
+             CompositeMLDSA.validate_path(anchor, path_to_leaf, openssl, deadline) do
+        validate_anchored_path(
+          surrogate_anchor,
+          surrogate_path,
+          purpose,
+          verified_composite_signatures
+        ) and dns_constraints_hold_for_uri_sans?(anchor, path_to_leaf)
+      else
+        _ -> false
+      end
     else
       false
     end
@@ -348,25 +387,48 @@ defmodule Attesto.X509 do
     _, _ -> false
   end
 
-  defp validate_anchored_path(anchor, [], purpose) do
+  defp issuer_subject_chain_matches?(anchor, path_to_leaf) do
+    (path_to_leaf ++ [anchor])
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.all?(fn [child, issuer] ->
+      with {:ok, child_surrogate} <- CompositeMLDSA.surrogate(child),
+           {:ok, issuer_surrogate} <- CompositeMLDSA.surrogate(issuer) do
+        child_otp = :public_key.pkix_decode_cert(child_surrogate, :otp)
+        issuer_otp = :public_key.pkix_decode_cert(issuer_surrogate, :otp)
+        :public_key.pkix_is_issuer(child_otp, issuer_otp)
+      else
+        _ -> false
+      end
+    end)
+  rescue
+    _ -> false
+  catch
+    _, _ -> false
+  end
+
+  defp validate_anchored_path(anchor, [], purpose, verified_composite_signatures) do
     anchor_otp = :public_key.pkix_decode_cert(anchor, :otp)
 
     if :public_key.pkix_is_self_signed(anchor_otp) do
       match?(
         {:ok, _},
-        :public_key.pkix_path_validation(anchor, [anchor], pkix_options(anchor, purpose, nil))
+        :public_key.pkix_path_validation(
+          anchor,
+          [anchor],
+          pkix_options(anchor, purpose, nil, verified_composite_signatures)
+        )
       )
     else
       valid_pinned_leaf_anchor?(anchor_otp, purpose)
     end
   end
 
-  defp validate_anchored_path(anchor, path_to_leaf, purpose) do
+  defp validate_anchored_path(anchor, path_to_leaf, purpose, verified_composite_signatures) do
     issuer_path = Enum.reverse(path_to_leaf)
     leaf = hd(path_to_leaf)
     anchor_otp = :public_key.pkix_decode_cert(anchor, :otp)
     waive_anchor = if !:public_key.pkix_is_self_signed(anchor_otp), do: anchor
-    pkix_opts = pkix_options(leaf, purpose, waive_anchor)
+    pkix_opts = pkix_options(leaf, purpose, waive_anchor, verified_composite_signatures)
 
     not ca_leaf?(leaf) and
       match?({:ok, _}, :public_key.pkix_path_validation(anchor, [anchor | issuer_path], pkix_opts))
@@ -430,7 +492,7 @@ defmodule Attesto.X509 do
   defp ca_dns_constraints_allow_uris?(ca_der, uri_sans) do
     extensions =
       ca_der
-      |> :public_key.pkix_decode_cert(:otp)
+      |> decode_otp_certificate()
       |> otp_certificate(:tbsCertificate)
       |> otp_extensions()
 
@@ -550,12 +612,17 @@ defmodule Attesto.X509 do
   defp certificate_policy_allowed?(der) do
     case der_value(der) do
       {0x30, encoded_cert, ""} ->
-        cert = :public_key.pkix_decode_cert(der, :otp)
+        {:ok, composite_info} = CompositeMLDSA.inspect_certificate(der)
+        cert = :public_key.pkix_decode_cert(composite_info.surrogate, :otp)
         tbs = otp_certificate(cert, :tbsCertificate)
 
-        certificate_key_algorithm_allowed?(encoded_cert, otp_tbs_certificate(tbs, :subjectPublicKeyInfo)) and
-          certificate_key_usage_allowed?(tbs) and
-          certificate_signature_algorithm_allowed?(encoded_cert, cert, tbs) and
+        certificate_key_algorithm_allowed?(
+          encoded_cert,
+          otp_tbs_certificate(tbs, :subjectPublicKeyInfo),
+          composite_info.subject
+        ) and
+          certificate_key_usage_allowed?(tbs, composite_info.subject) and
+          certificate_signature_algorithm_allowed?(encoded_cert, cert, tbs, composite_info.signature) and
           unique_extension_oids?(tbs)
 
       _ ->
@@ -572,7 +639,14 @@ defmodule Attesto.X509 do
     length(oids) == MapSet.size(MapSet.new(oids))
   end
 
-  defp certificate_signature_algorithm_allowed?(encoded_cert, cert, tbs) do
+  defp certificate_signature_algorithm_allowed?(
+         _encoded_cert,
+         _cert,
+         _tbs,
+         {:composite, _metadata, _mldsa_signature, _traditional_signature}
+       ), do: true
+
+  defp certificate_signature_algorithm_allowed?(encoded_cert, cert, tbs, :classical) do
     outer_alg = otp_certificate(cert, :signatureAlgorithm)
     tbs_alg = otp_tbs_certificate(tbs, :signature)
 
@@ -640,10 +714,25 @@ defmodule Attesto.X509 do
 
   defp allowed_pss_signature_params?(_params), do: false
 
-  defp pkix_options(_leaf, :generic, nil), do: []
+  defp pkix_options(leaf, purpose, waive_anchor, verified_composite_signatures) do
+    if purpose == :generic and is_nil(waive_anchor) and MapSet.size(verified_composite_signatures) == 0 do
+      []
+    else
+      state = %{
+        leaf: leaf,
+        purpose: purpose,
+        waive_anchor: waive_anchor,
+        verified_composite_signatures: verified_composite_signatures
+      }
 
-  defp pkix_options(leaf, purpose, waive_anchor) do
-    [verify_fun: {&verify_cert_extension/4, %{leaf: leaf, purpose: purpose, waive_anchor: waive_anchor}}]
+      [verify_fun: {&verify_cert_extension/4, state}]
+    end
+  end
+
+  defp verify_cert_extension(_cert, der, {:bad_cert, :invalid_signature}, state) do
+    if MapSet.member?(state.verified_composite_signatures, der) or der == state.waive_anchor,
+      do: {:valid, state},
+      else: {:fail, :invalid_signature}
   end
 
   defp verify_cert_extension(_cert, der, {:bad_cert, reason}, %{waive_anchor: anchor} = state)
@@ -669,9 +758,10 @@ defmodule Attesto.X509 do
 
   defp profile_chain(chain, anchors, opts) do
     with haip when is_boolean(haip) <- Keyword.get(opts, :haip, false),
-         post_quantum when is_boolean(post_quantum) <- Keyword.get(opts, :post_quantum, false) do
+         post_quantum when is_boolean(post_quantum) <- Keyword.get(opts, :post_quantum, false),
+         openssl when is_binary(openssl) and openssl != "" <- Keyword.get(opts, :openssl, "openssl") do
       if haip and
-           (:public_key.pkix_is_self_signed(hd(chain)) or Enum.any?(chain, &(&1 in anchors))),
+           (:public_key.pkix_is_self_signed(decode_otp_certificate(hd(chain))) or Enum.any?(chain, &(&1 in anchors))),
          do: {:error, :untrusted_certificate},
          else: :ok
     else
@@ -684,14 +774,15 @@ defmodule Attesto.X509 do
   end
 
   defp mldsa_certificate?(der) do
-    cert = :public_key.pkix_decode_cert(der, :otp)
+    {:ok, composite_info} = CompositeMLDSA.inspect_certificate(der)
+    cert = :public_key.pkix_decode_cert(composite_info.surrogate, :otp)
     tbs = otp_certificate(cert, :tbsCertificate)
 
     {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, key_oid, _parameters}, _key} =
       otp_tbs_certificate(tbs, :subjectPublicKeyInfo)
 
     {:SignatureAlgorithm, signature_oid, _parameters} = otp_certificate(cert, :signatureAlgorithm)
-    key_oid in @mldsa_oids or signature_oid in @mldsa_oids
+    composite_info.changed? or key_oid in @mldsa_oids or signature_oid in @mldsa_oids
   end
 
   defp host_policy(_chain, nil), do: :ok
@@ -710,7 +801,7 @@ defmodule Attesto.X509 do
     tbs = certificate(cert, :tbsCertificate)
     spki = tbs_certificate(tbs, :subjectPublicKeyInfo)
 
-    if signing_usage_allowed?(tbs) do
+    if signing_usage_allowed?(tbs) and not CompositeMLDSA.composite_subject?(der) do
       case mldsa_subject_public_key(der) do
         {:ok, oid, public_key} ->
           {:ok,
@@ -755,20 +846,23 @@ defmodule Attesto.X509 do
 
   defp certificate_key_algorithm_allowed?(
          encoded_cert,
-         {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, @rsa_encryption_oid, _}, {:RSAPublicKey, modulus, _}}
+         {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, @rsa_encryption_oid, _}, {:RSAPublicKey, modulus, _}},
+         :classical
        ) do
     modulus >= @minimum_rsa_modulus and rsa_parameters_allowed?(encoded_cert)
   end
 
   defp certificate_key_algorithm_allowed?(
          _encoded_cert,
-         {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, @ec_public_key_oid, {:namedCurve, curve}}, _}
+         {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, @ec_public_key_oid, {:namedCurve, curve}}, _},
+         :classical
        ), do: curve in @ec_curves
 
   defp certificate_key_algorithm_allowed?(
          encoded_cert,
          {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, oid, :asn1_NOVALUE},
-          {:"ML-DSAPublicKey", otp_algorithm, public_key}}
+          {:"ML-DSAPublicKey", otp_algorithm, public_key}},
+         :classical
        )
        when oid in @mldsa_oids and is_binary(public_key) do
     case @mldsa_algorithms[oid] do
@@ -781,14 +875,23 @@ defmodule Attesto.X509 do
     end
   end
 
-  defp certificate_key_algorithm_allowed?(_encoded_cert, {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, oid, _}, _}),
-    do: oid in [@ed25519_oid, @ed448_oid]
+  defp certificate_key_algorithm_allowed?(
+         _encoded_cert,
+         {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, oid, _}, _},
+         :classical
+       ), do: oid in [@ed25519_oid, @ed448_oid]
 
-  defp certificate_key_usage_allowed?(tbs) do
+  defp certificate_key_algorithm_allowed?(
+         _encoded_cert,
+         _surrogate_spki,
+         {:composite, _metadata, _mldsa_public, _traditional_public}
+       ), do: true
+
+  defp certificate_key_usage_allowed?(tbs, subject) do
     {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, oid, _parameters}, _key} =
       otp_tbs_certificate(tbs, :subjectPublicKeyInfo)
 
-    if oid in @mldsa_oids do
+    if oid in @mldsa_oids or match?({:composite, _, _, _}, subject) do
       allowed = [:digitalSignature, :nonRepudiation, :keyCertSign, :cRLSign]
 
       case Enum.find(otp_extensions(tbs), &(extension(&1, :extnID) == @key_usage_oid)) do
@@ -912,4 +1015,9 @@ defmodule Attesto.X509 do
   defp encode_identifier(value) when is_binary(value), do: [Base.url_encode64(value, padding: false)]
 
   defp encode_identifier(_value), do: []
+
+  defp decode_otp_certificate(der) do
+    {:ok, surrogate} = CompositeMLDSA.surrogate(der)
+    :public_key.pkix_decode_cert(surrogate, :otp)
+  end
 end

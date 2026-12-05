@@ -476,8 +476,11 @@ If a decision depends on your business rules, it is yours. If it is a wire-forma
 
 RFC 9964 ML-DSA JWS, AKP JWKs, JWKS publication, and DPoP are available only
 through explicit post-quantum options. RFC 9881 ML-DSA certificate paths
-similarly require `post_quantum: true`. The existing signing, DPoP, client, and
-FAPI 2.0 defaults remain classical and unchanged.
+and RFC 10073 Composite ML-DSA certificate paths similarly require
+`post_quantum: true`. Composite path verification checks both components and
+uses an OpenSSL 3.5+ executable for the RFC's non-empty ML-DSA context. The
+existing signing, DPoP, client, and FAPI 2.0 defaults remain classical and
+unchanged.
 
 Use `mix attesto.crypto.audit` to inventory the running OTP/OpenSSL stack and
 read the [post-quantum deployment guide](guides/post_quantum.md) before enabling
@@ -494,6 +497,7 @@ interoperability, and the encrypted-JOSE boundary.
 | RFC 9864 | Fully-Specified Algorithms for JOSE and COSE (`Ed25519` / `Ed448`) | Supported (`Attesto.SigningAlg`) |
 | RFC 9964 | ML-DSA for JOSE and COSE, including AKP JWKs | JOSE/AKP portions supported with explicit opt-in (`Attesto.MLDSA`); COSE integration not yet exposed |
 | RFC 9881 | Internet X.509 PKI Algorithm Identifiers for ML-DSA | Supported with explicit opt-in (`Attesto.X509`) |
+| RFC 10073 | Composite ML-DSA Signatures for X.509 | All 18 registered certificate algorithms supported for verification with explicit opt-in (`Attesto.X509`); no JOSE composite-key representation |
 | RFC 10024 | TLS 1.3 hybrid ML-KEM key exchange groups | Runtime/deployment capability; inventoried by `Attesto.CryptoAudit` |
 | RFC 7517 | JSON Web Key (JWK) | Supported |
 | RFC 7638 | JWK Thumbprint | Supported |
