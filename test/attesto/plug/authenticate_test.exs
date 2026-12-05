@@ -800,6 +800,79 @@ defmodule Attesto.Plug.AuthenticateTest do
       assert "ES256" in conn.private.attesto_dpop_algs
     end
 
+    test "dpop_algs is enforced and the effective policy is advertised", %{config: config} do
+      es256_key = JOSE.JWK.generate_key({:ec, "P-256"})
+      es256_jkt = JOSE.JWK.thumbprint(es256_key)
+
+      {:ok, %{access_token: es256_token}} =
+        Token.mint(config, client_principal(), dpop_jkt: es256_jkt)
+
+      {es256_proof, ^es256_jkt} =
+        Factory.dpop_proof(
+          jwk: es256_key,
+          htm: "GET",
+          htu: @uri,
+          ath: DPoP.compute_ath(es256_token)
+        )
+
+      opts =
+        Authenticate.init(
+          config: config,
+          origin: "https://api.example.com",
+          replay_check: fn _replay_key, _ttl -> :ok end,
+          dpop_algs: ["PS256"]
+        )
+
+      rejected =
+        [{"authorization", "DPoP " <> es256_token}, {"dpop", es256_proof}]
+        |> request()
+        |> Authenticate.call(opts)
+
+      assert rejected.status == 401
+      assert JSON.decode!(rejected.resp_body)["error"] == "invalid_dpop_proof"
+      assert [challenge] = Plug.Conn.get_resp_header(rejected, "www-authenticate")
+      assert challenge =~ ~s(algs="PS256")
+      refute challenge =~ "ES256"
+      assert rejected.private.attesto_dpop_algs == ["PS256"]
+
+      ps256_key = JOSE.JWK.generate_key({:rsa, 2048})
+      ps256_jkt = JOSE.JWK.thumbprint(ps256_key)
+
+      {:ok, %{access_token: ps256_token}} =
+        Token.mint(config, client_principal(), dpop_jkt: ps256_jkt)
+
+      {ps256_proof, ^ps256_jkt} =
+        Factory.dpop_proof(
+          jwk: ps256_key,
+          alg: "PS256",
+          htm: "GET",
+          htu: @uri,
+          ath: DPoP.compute_ath(ps256_token)
+        )
+
+      accepted =
+        [{"authorization", "DPoP " <> ps256_token}, {"dpop", ps256_proof}]
+        |> request()
+        |> Authenticate.call(opts)
+
+      refute accepted.halted
+      assert accepted.private.attesto_dpop_algs == ["PS256"]
+    end
+
+    test "invalid dpop_algs policies fail at initialization", %{config: config} do
+      base = [
+        config: config,
+        origin: "https://api.example.com",
+        replay_check: fn _replay_key, _ttl -> :ok end
+      ]
+
+      for algorithms <- [[], "PS256", [""], ["PS256", "PS256"], ["HS256"], ["none"], [123]] do
+        assert_raise ArgumentError, ~r/:dpop_algs/, fn ->
+          Authenticate.init(Keyword.put(base, :dpop_algs, algorithms))
+        end
+      end
+    end
+
     test "DPoP-only mode rejects a valid Bearer token before verification", %{config: config} do
       {:ok, %{access_token: token}} = Token.mint(config, client_principal())
 

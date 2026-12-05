@@ -43,9 +43,13 @@ defmodule Attesto.DPoP do
   the embedded public JWK's curve, and RSA proof keys must have a modulus of
   at least 2048 bits. Symmetric algorithms (`HS*`) and the unsecured `none`
   algorithm are rejected; there is no caller-facing knob to relax this.
+  Callers can narrow the runtime-supported set with `accepted_algs: [...]`;
+  this policy can never add an algorithm outside the fixed asymmetric
+  whitelist.
   RFC 9964 `ML-DSA-44`, `ML-DSA-65`, and `ML-DSA-87` are available only when
-  both proof builder and verifier pass `post_quantum: true` and the runtime
-  reports the corresponding OTP `:crypto` capability.
+  the verifier passes `post_quantum: true`, includes the algorithm in
+  `:accepted_algs` when that option is present, and the runtime reports the
+  corresponding OTP `:crypto` capability.
 
   ## Replay protection
 
@@ -130,6 +134,7 @@ defmodule Attesto.DPoP do
           | {:max_age_seconds, pos_integer()}
           | {:replay_check, replay_check_fun() | nil}
           | {:nonce_check, nonce_check_fun() | nil}
+          | {:accepted_algs, [String.t()]}
           | {:post_quantum, boolean()}
           | {:allow_http, boolean()}
         ]
@@ -211,6 +216,11 @@ defmodule Attesto.DPoP do
       required. See `Attesto.DPoP.NonceStore`.
     * `:post_quantum` - explicitly permit runtime-supported RFC 9964 ML-DSA
       proof algorithms. Defaults to `false`; it does not alter FAPI policy.
+    * `:accepted_algs` - a non-empty list narrowing verification to the named
+      algorithms. It is intersected with the fixed asymmetric whitelist,
+      runtime capabilities, and `:post_quantum`; unknown or malformed values
+      therefore enable nothing. Omit it to accept every otherwise-permitted
+      algorithm.
 
   ## Returns
 
@@ -342,7 +352,15 @@ defmodule Attesto.DPoP do
   @spec post_quantum_algs() :: [String.t()]
   def post_quantum_algs, do: Enum.filter(@post_quantum_algs, &MLDSA.supported?/1)
 
-  @doc "Return DPoP algorithms, adding supported RFC 9964 algorithms only with `post_quantum: true`."
+  @doc """
+  Return DPoP algorithms permitted by the runtime and options.
+
+  `post_quantum: true` adds runtime-supported RFC 9964 algorithms. An
+  `accepted_algs: [...]` option narrows the result while preserving the
+  caller's order. It cannot add symmetric, unsecured, unknown, unavailable,
+  or non-opted-in post-quantum algorithms. A malformed or empty policy
+  permits no algorithms.
+  """
   @spec allowed_algs(keyword()) :: [String.t()]
   def allowed_algs(opts) when is_list(opts) do
     classical =
@@ -351,9 +369,23 @@ defmodule Attesto.DPoP do
         algorithms -> Enum.filter(@allowed_algs, &(&1 in algorithms))
       end
 
-    if Keyword.get(opts, :post_quantum, false) == true,
-      do: classical ++ post_quantum_algs(),
-      else: classical
+    available =
+      if Keyword.get(opts, :post_quantum, false) == true,
+        do: classical ++ post_quantum_algs(),
+        else: classical
+
+    case Keyword.fetch(opts, :accepted_algs) do
+      :error ->
+        available
+
+      {:ok, accepted} when is_list(accepted) and accepted != [] ->
+        accepted
+        |> Enum.filter(&(is_binary(&1) and &1 in available))
+        |> Enum.uniq()
+
+      {:ok, _malformed_or_empty} ->
+        []
+    end
   end
 
   # The cache entry is keyed by the backend configuration it was discovered
@@ -474,9 +506,13 @@ defmodule Attesto.DPoP do
   end
 
   defp max_proof_bytes(opts) do
-    if Keyword.get(opts, :post_quantum, false) == true,
+    if post_quantum_proof_size?(opts),
       do: @max_post_quantum_proof_bytes,
       else: @max_classical_proof_bytes
+  end
+
+  defp post_quantum_proof_size?(opts) do
+    Enum.any?(allowed_algs(opts), &(&1 in @post_quantum_algs))
   end
 
   # ----- internal: claim checks -----
