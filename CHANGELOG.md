@@ -6,6 +6,58 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [2.37.0] - 2026-12-05
+
+### Added
+
+- `Attesto.Plug.Authenticate` accepts
+  `dpop_bound_access_tokens_required: true` for DPoP-only protected resources.
+  Bearer presentation is refused before token verification, and DPoP
+  `WWW-Authenticate` challenges advertise the algorithms the verifier accepts.
+- `Attesto.Keystore.rotation_health/1` reports a bounded inventory of invalid
+  verification inputs, and `Attesto.CryptoAudit` surfaces them without
+  including key material.
+
+### Changed
+
+- Verification-key resolution no longer returns or publishes a valid subset
+  when another configured entry is rejected, a callback fails, the set is
+  empty, or the current signer is missing. Request-time verification fails
+  closed for an unusable verification inventory without consulting the current
+  signer; direct/JWKS reads additionally require the signer to be present.
+  Rotation health and crypto audit retain bounded diagnostics, and a bounded
+  operational telemetry event is emitted.
+- Authorization-server and protected-resource discovery now advertise the
+  runtime-supported DPoP algorithms selected by the same post-quantum policy as
+  proof verification and challenges. DPoP-only pre-auth refusals remain DPoP
+  challenges through resource and scope wrappers.
+- `Attesto.SigningAlg.compatible_algs/2` accepts plain classical single-JWK
+  maps and reports the RS384/RS512 and PS384/PS512 RSA families available to
+  explicit verification and DPoP policies.
+- OpenID Provider metadata derives ID-token signing algorithms from the current
+  general-keystore signer instead of verification-only rotation keys. Access
+  tokens continue to use the independently selectable access-token keystore.
+- The ML-DSA deployment guide documents runtime floors, seed custody, HTTP
+  header budgets, mixed-key algorithm mapping, rollback boundaries, and the
+  exact public API failure contracts.
+
+### Security
+
+- ML-DSA PKCS#8 import validates an embedded expanded private key against its
+  seed and public key. Key generation stages private output with restrictive
+  permissions before writing secret bytes and cleans up on partial failure.
+- Configured and dynamically rotated ML-DSA access-token signers fail closed
+  unless `post_quantum_signatures: true`; classical deployments retain the
+  16-KiB DPoP proof ceiling while the 32-KiB ceiling is available only under
+  the explicit post-quantum policy.
+- Strict JSON rejects oversized integer inputs, JWE ephemeral keys reject any
+  private members or disguised JWK Sets, RSA public-map conversion enforces
+  safe parameter bounds, and unusable public AKP entries cannot discard valid
+  verification candidates from the same JWKS.
+- ID-token verification is pinned to the general keystore, preventing a
+  dedicated access-token key inventory from widening client-facing token
+  verification during rotation.
+
 ## [2.36.0] - 2026-12-04
 
 ### Added

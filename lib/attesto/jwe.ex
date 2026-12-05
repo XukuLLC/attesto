@@ -272,9 +272,11 @@ defmodule Attesto.JWE do
   end
 
   defp validate_ephemeral(%{"epk" => %{} = epk}) do
-    if valid_p256_key(epk) == :ok and not Map.has_key?(epk, "d"),
-      do: :ok,
-      else: {:error, :invalid_header}
+    if Attesto.Key.single_jwk_map?(epk) and
+         valid_p256_key(epk) == :ok and
+         not Attesto.Key.private_members?(epk),
+       do: :ok,
+       else: {:error, :invalid_header}
   end
 
   defp validate_ephemeral(_header), do: {:error, :invalid_header}

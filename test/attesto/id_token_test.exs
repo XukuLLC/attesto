@@ -262,12 +262,12 @@ defmodule Attesto.IDTokenTest do
       assert {:ok, _claims} = IDToken.verify(config, jwt, client_id: @client_id)
     end
 
-    test "a malformed PEM candidate retains the keystore failure behavior", %{pem: pem} do
+    test "a malformed PEM candidate fails ID token verification instead of trusting a subset", %{pem: pem} do
       RotatingKeystore.install([pem, "not a pem"])
       config = %{Factory.config(pem) | keystore: RotatingKeystore}
       assert {:ok, jwt} = IDToken.mint(config, @subject, @client_id)
 
-      assert_raise ArgumentError, fn -> IDToken.verify(config, jwt, client_id: @client_id) end
+      assert {:error, :invalid_signature} = IDToken.verify(config, jwt, client_id: @client_id)
     end
   end
 
@@ -339,6 +339,44 @@ defmodule Attesto.IDTokenTest do
     test "rejects a tampered hint", %{config: config} do
       {:ok, jwt} = IDToken.mint(config, @subject, @client_id)
       assert {:error, _} = IDToken.verify_logout_hint(config, jwt <> "tamper")
+    end
+  end
+
+  describe "split keystore (config.keystore vs access_token_keystore)" do
+    test "IDToken.verify/3 and verify_logout_hint/3 verify against config.keystore, not access_token_keystore",
+         %{pem: general_pem} do
+      access_pem = Factory.ec_pem()
+      Application.put_env(:attesto, Factory.ForeignKeystore, signing_pem: access_pem)
+      on_exit(fn -> Application.delete_env(:attesto, Factory.ForeignKeystore) end)
+
+      config = Factory.config(general_pem, access_token_keystore: Factory.ForeignKeystore)
+
+      # ID token is minted under config.keystore (RSA) while access tokens use access_token_keystore (EC).
+      assert {:ok, id_token} = IDToken.mint(config, @subject, @client_id, sid: "sess-split")
+      assert header!(id_token)["kid"] == Key.kid(general_pem)
+      assert {:ok, claims} = IDToken.verify(config, id_token, client_id: @client_id)
+      assert claims["sub"] == @subject
+      assert {:ok, hint_claims} = IDToken.verify_logout_hint(config, id_token)
+      assert hint_claims["sid"] == "sess-split"
+
+      # Access tokens still mint and verify under access_token_keystore.
+      principal = %{
+        kind: "client",
+        sub: "oc_split",
+        scopes: ["read"],
+        claims: %{"client_id" => "split"}
+      }
+
+      assert {:ok, %{access_token: access_token}} = Token.mint(config, principal)
+      assert header!(access_token)["kid"] == Key.kid(access_pem)
+      assert {:ok, _access_claims} = Token.verify(config, access_token)
+
+      # An ID token signed by access_token_keystore is NOT trusted by IDToken.verify or verify_logout_hint.
+      access_only_config = %{config | keystore: Factory.ForeignKeystore}
+      assert {:ok, wrong_key_id_token} = IDToken.mint(access_only_config, @subject, @client_id, sid: "sess-wrong")
+      assert header!(wrong_key_id_token)["kid"] == Key.kid(access_pem)
+      assert {:error, :invalid_signature} = IDToken.verify(config, wrong_key_id_token, client_id: @client_id)
+      assert {:error, :invalid_signature} = IDToken.verify_logout_hint(config, wrong_key_id_token)
     end
   end
 

@@ -29,8 +29,8 @@ defmodule Attesto.OpenIDDiscovery do
     * `issuer`, `token_endpoint`, and `jwks_uri` via `Attesto.Discovery`.
     * `subject_types_supported` is `["public"]` unless the host layer passes
       `:subject_types_supported` (see `Attesto.PairwiseSubject`).
-    * `id_token_signing_alg_values_supported` defaults to the algorithms
-      of the configured verification keys (RSA defaults to RS256).
+    * `id_token_signing_alg_values_supported` defaults to the algorithm of the
+      general keystore's current signing key (RSA defaults to RS256).
     * `claim_types_supported` is `["normal"]` - Attesto returns claims
       directly, not aggregated or distributed
       (OpenID Connect Core §5.6).
@@ -58,7 +58,8 @@ defmodule Attesto.OpenIDDiscovery do
 
   alias Attesto.Config
   alias Attesto.Discovery
-  alias Attesto.SigningAlg
+  alias Attesto.JWS
+  alias Attesto.Keystore
 
   @default_response_types ["code"]
   @subject_types ["public"]
@@ -168,8 +169,8 @@ defmodule Attesto.OpenIDDiscovery do
 
   @doc """
   The signing algorithms this provider advertises for the tokens it signs:
-  the algorithms of the keystore's verification keys, or `["RS256"]` when the
-  keystore yields none. The default for
+  the algorithm of the general keystore's current signing key, or `["RS256"]`
+  when the keystore yields none. The default for
   `id_token_signing_alg_values_supported`, and the list
   `Attesto.SignedUserInfo.signing_algs/1` reports. Takes the configuration or
   its keystore module.
@@ -178,10 +179,12 @@ defmodule Attesto.OpenIDDiscovery do
   def signing_algs(%Config{keystore: keystore}), do: signing_algs(keystore)
 
   def signing_algs(keystore) when is_atom(keystore) do
-    case SigningAlg.keystore_algs(keystore) do
-      [] -> @id_token_signing_alg_values
-      algs -> algs
-    end
+    Keystore.validate!(keystore)
+    [JWS.current_signing_context(keystore).alg]
+  rescue
+    _ -> @id_token_signing_alg_values
+  catch
+    _, _ -> @id_token_signing_alg_values
   end
 
   # OIDC Core §8: the subject identifier types the provider issues. The host

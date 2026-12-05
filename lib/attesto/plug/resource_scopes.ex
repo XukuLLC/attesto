@@ -11,10 +11,13 @@ if Code.ensure_loaded?(Plug.Conn) do
     required operation scope; a granted broader scope can satisfy a hierarchy.
     `:challenge_scopes` configures the built-in 401 challenge as in
     `Attesto.Plug.OAuthError.unauthorized/4`.
+    `:dpop_bound_access_tokens_required` and `:dpop_algs` preserve a DPoP-only
+    policy and its algorithm list on unauthenticated downstream calls.
     """
 
     @behaviour Plug
 
+    alias Attesto.DPoP
     alias Attesto.Plug.OAuthError
     alias Attesto.ResourceContext, as: Auth
     alias Attesto.Scope
@@ -60,8 +63,11 @@ if Code.ensure_loaded?(Plug.Conn) do
             :no_store,
             :resource_metadata,
             :challenge_scopes,
+            :dpop_algs,
+            :dpop_bound_access_tokens_required,
             :allow_http
           ])
+          |> normalize_dpop_transport!()
       }
     end
 
@@ -82,12 +88,52 @@ if Code.ensure_loaded?(Plug.Conn) do
           )
 
         true ->
+          transport = put_default_dpop_algs(conn, opts.transport)
+
           OAuthError.unauthorized(
             conn,
-            :bearer,
+            unauthenticated_scheme(conn, transport),
             "invalid_token",
-            Keyword.put(opts.transport, :description, "request is not authenticated")
+            Keyword.put(transport, :description, "request is not authenticated")
           )
+      end
+    end
+
+    defp unauthenticated_scheme(conn, transport) do
+      if Keyword.get(transport, :dpop_bound_access_tokens_required, false) or
+           conn.private[:attesto_dpop_required] == true,
+         do: :dpop,
+         else: :bearer
+    end
+
+    defp normalize_dpop_transport!(transport) do
+      required = Keyword.get(transport, :dpop_bound_access_tokens_required, false)
+
+      if not is_boolean(required) do
+        raise ArgumentError, ":dpop_bound_access_tokens_required must be a boolean"
+      end
+
+      case Keyword.get(transport, :dpop_algs) do
+        nil ->
+          transport
+
+        algs when is_list(algs) ->
+          if algs != [] and Enum.all?(algs, &(is_binary(&1) and &1 != "")),
+            do: transport,
+            else: raise(ArgumentError, ":dpop_algs must be a non-empty list of algorithm strings")
+
+        _invalid ->
+          raise ArgumentError, ":dpop_algs must be a non-empty list of algorithm strings"
+      end
+    end
+
+    defp put_default_dpop_algs(conn, transport) do
+      if Keyword.get(transport, :dpop_bound_access_tokens_required, false) and
+           not Keyword.has_key?(transport, :dpop_algs) and
+           not is_list(conn.private[:attesto_dpop_algs]) do
+        Keyword.put(transport, :dpop_algs, DPoP.allowed_algs())
+      else
+        transport
       end
     end
 

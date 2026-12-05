@@ -108,11 +108,13 @@ if Code.ensure_loaded?(Plug.Conn) do
 
     defp authenticate_request(conn, opts, claims_key) do
       if dynamic_host_forbidden?(conn, opts) do
+        challenge_opts = AttestoAuthenticate.dpop_challenge_options(opts)
+
         OAuthError.unauthorized(
           conn,
-          :bearer,
+          challenge_scheme(challenge_opts),
           "invalid_token",
-          error_opts(opts, description: "request host is not allowed")
+          error_opts(challenge_opts, description: "request host is not allowed")
         )
       else
         core =
@@ -295,8 +297,17 @@ if Code.ensure_loaded?(Plug.Conn) do
           :no_store,
           :resource_metadata,
           :challenge_scopes,
+          :dpop_algs,
           :allow_http
         ])
+
+    @doc false
+    @spec dpop_challenge_options(keyword()) :: keyword()
+    def dpop_challenge_options(opts), do: AttestoAuthenticate.dpop_challenge_options(opts)
+
+    defp challenge_scheme(opts) do
+      if Keyword.get(opts, :dpop_bound_access_tokens_required, false), do: :dpop, else: :bearer
+    end
 
     @doc false
     @spec oauth_error_metadata_opts(keyword()) :: keyword()

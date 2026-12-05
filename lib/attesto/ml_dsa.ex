@@ -7,23 +7,24 @@ defmodule Attesto.MLDSA do
   RFC 9964 representation and are intentionally rejected.
 
   Cryptographic operations use OTP's `:crypto` ML-DSA support when it is
-  available (OTP 29 with a capable OpenSSL provider). Parsing and publishing
-  keys remains available on earlier supported OTP releases, while signing and
-  verification fail with `{:error, :unsupported}`.
+  available (OTP 29 with OpenSSL 3.5 or later). Parsing and publishing keys
+  remains available on earlier supported OTP releases, while signing and key
+  generation/import fail with `{:error, :unsupported}` and `verify/3` returns
+  `false`.
   """
 
   @algorithms %{
-    "ML-DSA-44" => %{crypto: :mldsa44, public_bytes: 1312, signature_bytes: 2420},
-    "ML-DSA-65" => %{crypto: :mldsa65, public_bytes: 1952, signature_bytes: 3309},
-    "ML-DSA-87" => %{crypto: :mldsa87, public_bytes: 2592, signature_bytes: 4627}
+    "ML-DSA-44" => %{crypto: :mldsa44, public_bytes: 1312, signature_bytes: 2420, expanded_bytes: 2560, k: 4, l: 4},
+    "ML-DSA-65" => %{crypto: :mldsa65, public_bytes: 1952, signature_bytes: 3309, expanded_bytes: 4032, k: 6, l: 5},
+    "ML-DSA-87" => %{crypto: :mldsa87, public_bytes: 2592, signature_bytes: 4627, expanded_bytes: 4896, k: 8, l: 7}
   }
   @crypto_algorithms Map.new(@algorithms, fn {alg, %{crypto: crypto}} -> {crypto, alg} end)
   @seed_bytes 32
   @foreign_private_members ~w(d p q dp dq qi oth k)
 
   @type alg :: String.t()
-  @type public_jwk :: %{required(String.t()) => term()}
-  @type private_jwk :: %{required(String.t()) => term()}
+  @type public_jwk :: %{optional(String.t()) => term()}
+  @type private_jwk :: %{optional(String.t()) => term()}
 
   @doc "The RFC 9964 ML-DSA JOSE algorithm identifiers."
   @spec algorithms() :: [alg()]
@@ -35,9 +36,12 @@ defmodule Attesto.MLDSA do
 
   @doc "Whether this runtime can perform the named ML-DSA algorithm."
   @spec supported?(term()) :: boolean()
-  def supported?(alg) do
-    with %{crypto: crypto_alg} <- Map.get(@algorithms, alg),
+  def supported?(alg) when is_binary(alg) do
+    with {:module, :crypto} <- :code.ensure_loaded(:crypto),
+         %{crypto: crypto_alg} <- Map.get(@algorithms, alg),
          true <- function_exported?(:crypto, :supports, 1),
+         true <- function_exported?(:crypto, :sign, 4),
+         true <- function_exported?(:crypto, :verify, 5),
          public_keys when is_list(public_keys) <- :crypto.supports(:public_keys) do
       crypto_alg in public_keys
     else
@@ -48,6 +52,8 @@ defmodule Attesto.MLDSA do
   catch
     _, _ -> false
   end
+
+  def supported?(_alg), do: false
 
   @doc "The ML-DSA algorithms usable by this runtime."
   @spec supported_algorithms() :: [alg()]
@@ -113,7 +119,7 @@ defmodule Attesto.MLDSA do
   def import_pem(_private_pem, _public_pem), do: {:error, :malformed_key}
 
   defp do_import_pem(private_pem, public_pem) do
-    with {:ok, {private_alg, seed}} <- decode_private_pem(private_pem),
+    with {:ok, {private_alg, seed, expanded}} <- decode_private_pem(private_pem),
          {:ok, {^private_alg, public}} <- decode_public_pem(public_pem),
          alg when is_binary(alg) <- Map.get(@crypto_algorithms, private_alg),
          true <- supported?(alg),
@@ -124,6 +130,7 @@ defmodule Attesto.MLDSA do
            "priv" => Base.url_encode64(seed, padding: false)
          },
          {:ok, jwk} <- private_jwk(jwk),
+         :ok <- verify_expanded_key(alg, private_alg, seed, expanded, public),
          {:ok, _signature} <- sign("attesto-rfc9964-key-match", jwk) do
       {:ok, jwk}
     else
@@ -234,7 +241,13 @@ defmodule Attesto.MLDSA do
         {:error, :malformed_jwk}
     end
   rescue
-    _ -> operation_failure(jwk)
+    error in ErlangError ->
+      if unsupported_crypto_error?(error.original),
+        do: {:error, :unsupported},
+        else: operation_failure(jwk)
+
+    _ ->
+      operation_failure(jwk)
   catch
     _, _ -> operation_failure(jwk)
   end
@@ -271,7 +284,8 @@ defmodule Attesto.MLDSA do
       private_pem = Path.join(temp_dir, "private.pem")
       public_pem = Path.join(temp_dir, "public.pem")
 
-      with :ok <- openssl(openssl, ["genpkey", "-algorithm", alg, "-out", private_pem]),
+      with :ok <- create_private_output(private_pem),
+           :ok <- openssl(openssl, ["genpkey", "-algorithm", alg, "-out", private_pem]),
            :ok <- openssl(openssl, ["pkey", "-in", private_pem, "-pubout", "-out", public_pem]),
            {:ok, private} <- File.read(private_pem),
            {:ok, public} <- File.read(public_pem) do
@@ -298,6 +312,19 @@ defmodule Attesto.MLDSA do
     _error -> {:error, :generation_failed}
   end
 
+  # Set the private output's mode while it is still empty. OpenSSL truncates
+  # the existing file but preserves its mode, so secret bytes are never
+  # created under the process's default umask.
+  defp create_private_output(path) do
+    with {:ok, device} <- File.open(path, [:write, :binary, :exclusive]) do
+      try do
+        File.chmod(path, 0o600)
+      after
+        File.close(device)
+      end
+    end
+  end
+
   defp secure_temp_dir do
     suffix = 12 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
     path = Path.join(System.tmp_dir!(), "attesto-mldsa-#{suffix}")
@@ -307,15 +334,104 @@ defmodule Attesto.MLDSA do
   end
 
   defp decode_private_pem(pem) do
-    case decode_single_pem(pem) do
-      {:ok, {:"ML-DSAPrivateKey", crypto_alg, seed, _expanded}}
-      when is_binary(seed) and byte_size(seed) == @seed_bytes ->
-        {:ok, {crypto_alg, seed}}
-
-      _other ->
-        {:error, :malformed_key}
+    with {:ok, {:"ML-DSAPrivateKey", crypto_alg, seed, expanded}}
+         when is_binary(seed) and byte_size(seed) == @seed_bytes <-
+           decode_single_pem(pem),
+         alg when is_binary(alg) <- Map.get(@crypto_algorithms, crypto_alg),
+         {:ok, normalized_expanded} <- validate_expanded_private_key(expanded, alg) do
+      {:ok, {crypto_alg, seed, normalized_expanded}}
+    else
+      _other -> {:error, :malformed_key}
     end
   end
+
+  defp validate_expanded_private_key(expanded, _alg) when expanded in ["", :asn1_NOVALUE], do: {:ok, nil}
+
+  defp validate_expanded_private_key(expanded, alg) when is_binary(expanded) do
+    if byte_size(expanded) == expanded_bytes(alg), do: {:ok, expanded}, else: :error
+  end
+
+  defp validate_expanded_private_key(_expanded, _alg), do: :error
+
+  defp expanded_bytes(alg), do: alg |> parameters!() |> Map.fetch!(:expanded_bytes)
+
+  # When a PKCS#8 ML-DSA PEM carries both the 32-byte FIPS 204 seed and the
+  # expanded private key (RFC 9881 `both` encoding), verify that the expanded
+  # key matches the seed and public key rather than silently ignoring it.
+  defp verify_expanded_key(_alg, _crypto_alg, _seed, nil, _public), do: :ok
+
+  defp verify_expanded_key(alg, crypto_alg, seed, expanded, public) when is_binary(expanded) do
+    with :ok <- verify_fips204_header(alg, seed, expanded, public) do
+      verify_expanded_signature(alg, crypto_alg, expanded, public)
+    end
+  end
+
+  # FIPS 204 Algorithm 1 (`ML-DSA.KeyGen_internal`): the expanded private key
+  # starts with `rho (32) || K (32) || tr (64)` where `(rho, rho', K) = H(seed || k || l, 128)`
+  # and `tr = H(pk, 64)` using SHAKE256. Checking these catches corruption of
+  # `K` or `tr` that signing alone cannot detect.
+  defp verify_fips204_header(alg, seed, expanded, public) do
+    %{k: k, l: l} = Map.fetch!(@algorithms, alg)
+    <<sk_rho::binary-size(32), sk_k::binary-size(32), sk_tr::binary-size(64), _rest::binary>> = expanded
+    <<pk_rho::binary-size(32), _pk_t1::binary>> = public
+
+    with {:rho, true} <- {:rho, sk_rho == pk_rho},
+         {:xof, true} <- {:xof, shake256_xof_supported?()},
+         <<derived_rho::binary-size(32), _rho_prime::binary-size(64), derived_k::binary-size(32)>> <-
+           :crypto.hash_xof(:shake256, seed <> <<k, l>>, 1024),
+         derived_tr when byte_size(derived_tr) == 64 <- :crypto.hash_xof(:shake256, public, 512),
+         {:derived, true} <- {:derived, sk_rho == derived_rho and sk_k == derived_k and sk_tr == derived_tr} do
+      :ok
+    else
+      {:xof, false} -> {:error, :unsupported}
+      _other -> {:error, :key_mismatch}
+    end
+  rescue
+    error in ErlangError ->
+      if unsupported_crypto_error?(error.original),
+        do: {:error, :unsupported},
+        else: {:error, :key_mismatch}
+
+    _ ->
+      {:error, :key_mismatch}
+  catch
+    _, _ -> {:error, :key_mismatch}
+  end
+
+  defp verify_expanded_signature(alg, crypto_alg, expanded, public) do
+    message = "attesto-rfc9964-key-match"
+    signature = :crypto.sign(crypto_alg, :none, message, {:expandedkey, expanded})
+
+    if byte_size(signature) == signature_bytes(alg) and safe_verify(crypto_alg, message, signature, public) do
+      :ok
+    else
+      {:error, :key_mismatch}
+    end
+  rescue
+    error in ErlangError ->
+      if unsupported_crypto_error?(error.original),
+        do: {:error, :unsupported},
+        else: {:error, :key_mismatch}
+
+    _ ->
+      {:error, :key_mismatch}
+  catch
+    _, _ -> {:error, :key_mismatch}
+  end
+
+  defp shake256_xof_supported? do
+    function_exported?(:crypto, :hash_xof, 3) and :shake256 in :crypto.supports(:hashs)
+  rescue
+    _ -> false
+  catch
+    _, _ -> false
+  end
+
+  defp unsupported_crypto_error?(:notsup), do: true
+  defp unsupported_crypto_error?(:operation_not_supported), do: true
+  defp unsupported_crypto_error?({:notsup, _reason}), do: true
+  defp unsupported_crypto_error?({:notsup, _location, _reason}), do: true
+  defp unsupported_crypto_error?(_other), do: false
 
   defp decode_public_pem(pem) do
     with {:ok, {:"ML-DSAPublicKey", crypto_alg, public}} when is_binary(public) <-

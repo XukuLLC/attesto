@@ -299,6 +299,7 @@ if Code.ensure_loaded?(Plug.Conn) do
     # values MUST be omitted).
     defp put_dpop_signing_algs(opts) do
       {authenticate, opts} = Keyword.pop(opts, :authenticate)
+      opts = put_dpop_requirement_metadata(opts, authenticate)
 
       case Keyword.get(opts, :dpop_signing_alg_values_supported) do
         nil -> put_default_dpop_signing_algs(opts, authenticate)
@@ -307,11 +308,35 @@ if Code.ensure_loaded?(Plug.Conn) do
       end
     end
 
+    # When metadata is derived from the authentication plug, describe its
+    # presentation policy as well as its algorithms. RFC 9728 uses an empty
+    # bearer-method list to say that Bearer presentation is not accepted.
+    defp put_dpop_requirement_metadata(opts, authenticate) when is_list(authenticate) do
+      if Keyword.get(authenticate, :dpop_bound_access_tokens_required, false) == true do
+        opts
+        |> Keyword.put(:dpop_bound_access_tokens_required, true)
+        |> Keyword.put(:bearer_methods_supported, [])
+      else
+        opts
+      end
+    end
+
+    defp put_dpop_requirement_metadata(opts, _authenticate), do: opts
+
     # With no `:authenticate` options the default list is published, as before.
     # With them, the default follows what the plug accepts.
     defp put_default_dpop_signing_algs(opts, authenticate) do
       if is_nil(authenticate) or Authenticate.accepts_dpop?(authenticate) do
-        Keyword.put(opts, :dpop_signing_alg_values_supported, DPoP.allowed_algs())
+        algs =
+          if is_nil(authenticate) do
+            DPoP.allowed_algs()
+          else
+            authenticate
+            |> Authenticate.dpop_challenge_options()
+            |> Keyword.fetch!(:dpop_algs)
+          end
+
+        Keyword.put(opts, :dpop_signing_alg_values_supported, algs)
       else
         Keyword.delete(opts, :dpop_signing_alg_values_supported)
       end

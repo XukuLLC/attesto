@@ -3,7 +3,7 @@ defmodule Attesto.KeystoreRotationHealthTest do
   use ExUnit.Case, async: false
 
   alias __MODULE__.RotationKeystore
-  alias Attesto.{Key, Keystore, Token}
+  alias Attesto.{CryptoAudit, JWKS, Key, Keystore, Token}
   alias Attesto.Test.Factory
 
   setup do
@@ -45,6 +45,10 @@ defmodule Attesto.KeystoreRotationHealthTest do
     health = Keystore.rotation_health(RotationKeystore)
     assert health.status == :invalid
     assert :signing_key_not_published in health.issues
+
+    assert_raise ArgumentError, ~r/signing_key_not_published/, fn ->
+      Keystore.verification_keys(RotationKeystore)
+    end
   end
 
   test "fails health when signing_alg is not published through key_algs" do
@@ -136,10 +140,124 @@ defmodule Attesto.KeystoreRotationHealthTest do
     end
   end
 
+  test "invalid verification entries fail request verification and publication without hiding audit diagnostics" do
+    valid_pem = Factory.rsa_pem(2048)
+    weak_pem = Factory.rsa_pem(1024)
+    {_meta, valid_rsa_map} = valid_pem |> Key.jwk() |> JOSE.JWK.to_public_map()
+    huge_exponent = :binary.copy(<<0xFF>>, 100_000) |> Base.url_encode64(padding: false)
+    oversized_jwk = Map.put(valid_rsa_map, "e", huge_exponent)
+    {_meta, private_ec_map} = {:ec, "P-256"} |> JOSE.JWK.generate_key() |> JOSE.JWK.to_map()
+
+    install(
+      valid_pem,
+      [valid_pem, weak_pem, "not a pem"],
+      %{},
+      verification_jwks: [oversized_jwk, %{"kty" => "EC", "crv" => "P-256"}, private_ec_map]
+    )
+
+    cfg = config()
+    {:ok, %{access_token: valid_token}} = Token.mint(cfg, principal("valid"))
+
+    handler = "keystore-inventory-failure-#{System.unique_integer([:positive])}"
+    parent = self()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:attesto, :keystore, :verification_keys_failed],
+        fn event, measurements, metadata, _config ->
+          send(parent, {:telemetry, event, measurements, metadata})
+        end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    # Request-time verification fails closed instead of trusting the valid
+    # subset. The event reports only bounded operational metadata.
+    {micros, verify_result} = :timer.tc(fn -> Token.verify(cfg, valid_token) end)
+    assert {:error, :invalid_signature} = verify_result
+    assert micros < 250_000
+
+    assert_receive {:telemetry, [:attesto, :keystore, :verification_keys_failed],
+                    %{invalid_count: 5, system_time: system_time},
+                    %{keystore: RotationKeystore, reason: :invalid_verification_key}}
+
+    assert is_integer(system_time)
+
+    assert_raise ArgumentError, ~r/invalid_verification_key; rejected entries: 5/, fn ->
+      Keystore.verification_keys(RotationKeystore)
+    end
+
+    assert_raise ArgumentError, ~r/invalid_verification_key/, fn -> JWKS.from_config(cfg) end
+    assert_raise ArgumentError, ~r/invalid_verification_key/, fn -> JWKS.from_keystore(RotationKeystore) end
+
+    # A token signed by an invalid key is rejected too.
+    weak_config = Factory.foreign_config(weak_pem, issuer: cfg.issuer, audience: cfg.audience)
+    {:ok, %{access_token: weak_token}} = Token.mint(weak_config, principal("weak"))
+    assert {:error, :invalid_signature} = Token.verify(cfg, weak_token)
+
+    # rotation_health surfaces bounded issues without raising or leaking key material.
+    health = Keystore.rotation_health(RotationKeystore)
+    assert health.status == :invalid
+    assert health.key_count == 1
+    assert :invalid_verification_key in health.issues
+    assert health.invalid_verification_key_count == 5
+
+    assert health.invalid_verification_keys == [
+             %{source: :verification_pems, index: 1, reason: :weak_key},
+             %{source: :verification_pems, index: 2, reason: :malformed_key},
+             %{source: :verification_jwks, index: 0, reason: :oversized_key},
+             %{source: :verification_jwks, index: 1, reason: :malformed_jwk},
+             %{source: :verification_jwks, index: 2, reason: :private_material}
+           ]
+
+    # CryptoAudit surfaces the invalid inventory cleanly too.
+    audit = CryptoAudit.report(keystore: RotationKeystore)
+    assert audit.keystore.rotation.status == :invalid
+    assert :invalid_verification_key in audit.keystore.rotation.issues
+    assert :invalid_verification_key in audit.warnings
+    assert [%{kid: kid}] = audit.keystore.keys
+    assert kid == Key.kid(valid_pem)
+  end
+
+  test "invalid inventory reporting in rotation_health is bounded when many entries are invalid" do
+    valid_pem = Factory.rsa_pem(2048)
+    bad_jwks = List.duplicate(%{"not" => "a jwk"}, 50)
+    install(valid_pem, [valid_pem], %{}, verification_jwks: bad_jwks)
+
+    health = Keystore.rotation_health(RotationKeystore)
+    assert health.status == :invalid
+    assert health.invalid_verification_key_count == 50
+    assert length(health.invalid_verification_keys) == 32
+    assert :invalid_verification_key in health.issues
+  end
+
+  test "verification callback contract failures fail closed and remain diagnosable" do
+    current = Factory.rsa_pem(2048)
+    install(current, [current], %{})
+    cfg = config()
+    {:ok, %{access_token: token}} = Token.mint(cfg, principal("callback"))
+
+    install(current, :not_a_list, %{})
+
+    assert {:error, :invalid_signature} = Token.verify(cfg, token)
+    assert_raise ArgumentError, ~r/invalid_verification_key/, fn -> JWKS.from_keystore(RotationKeystore) end
+
+    health = Keystore.rotation_health(RotationKeystore)
+    assert health.status == :invalid
+    assert health.invalid_verification_key_count == 1
+
+    assert health.invalid_verification_keys == [
+             %{source: :verification_pems, index: nil, reason: :invalid_callback}
+           ]
+  end
+
   defp install(signing_pem, verification_pems, metadata, opts \\ []) do
     Application.put_env(:attesto, RotationKeystore,
       signing_pem: signing_pem,
       verification_pems: verification_pems,
+      verification_jwks: Keyword.get(opts, :verification_jwks, []),
       metadata: metadata,
       signing_alg: Keyword.get(opts, :signing_alg, "RS256")
     )
@@ -174,6 +292,9 @@ defmodule Attesto.KeystoreRotationHealthTest do
 
     @impl true
     def verification_pems, do: config() |> Keyword.fetch!(:verification_pems)
+
+    @impl true
+    def verification_jwks, do: config() |> Keyword.get(:verification_jwks, [])
 
     @impl true
     def verification_key_metadata, do: config() |> Keyword.fetch!(:metadata)

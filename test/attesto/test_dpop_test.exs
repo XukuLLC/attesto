@@ -1,8 +1,10 @@
 defmodule Attesto.Test.DPoPTest do
   use ExUnit.Case, async: true
 
+  alias Attesto.DPoP.Proof
   alias Attesto.Test.DPoP, as: Fixture
   alias Attesto.Test.Factory
+  alias Attesto.Test.MldsaFixtures
 
   setup do
     config = Factory.config(Factory.rsa_pem())
@@ -172,6 +174,102 @@ defmodule Attesto.Test.DPoPTest do
 
       assert {:error, :proof_expired} =
                Attesto.DPoP.verify_proof(proof, http_method: "GET", http_uri: "https://api.example/x")
+    end
+
+    test "supports RS384 and RS512 overrides for deliberately invalid RSA proofs" do
+      rsa = Fixture.generate_key({:rsa, 2048})
+
+      for alg <- ~w(RS384 RS512) do
+        proof = Fixture.invalid_proof(rsa, :wrong_htm, "GET", "https://api.example/x", alg: alg)
+        [header_b64, _, _] = String.split(proof, ".")
+        header = header_b64 |> Base.url_decode64!(padding: false) |> JSON.decode!()
+
+        assert header["alg"] == alg
+
+        assert {:error, :invalid_htm} =
+                 Attesto.DPoP.verify_proof(proof, http_method: "GET", http_uri: "https://api.example/x")
+      end
+    end
+
+    test "preserves disallowed key usage metadata on embedded header JWKs without weakening production signing" do
+      ec_map = Fixture.generate_key({:ec, "P-256"}) |> JOSE.JWK.to_map() |> elem(1)
+      rsa_map = Fixture.generate_key({:rsa, 2048}) |> JOSE.JWK.to_map() |> elem(1)
+
+      for {base_map, opts} <- [
+            {ec_map, []},
+            {rsa_map, [alg: "RS256"]},
+            {rsa_map, [alg: "RS384"]},
+            {rsa_map, [alg: "PS256"]}
+          ],
+          metadata <- [
+            %{"use" => "enc"},
+            %{"key_ops" => ["encrypt"]},
+            %{"key_ops" => ["sign"]}
+          ] do
+        disallowed_jwk = Map.merge(base_map, metadata)
+
+        proof =
+          Fixture.invalid_proof(disallowed_jwk, :wrong_htm, "GET", "https://api.example/x", opts)
+
+        assert {:error, :invalid_jwk} =
+                 Attesto.DPoP.verify_proof(proof,
+                   http_method: "GET",
+                   http_uri: "https://api.example/x"
+                 )
+      end
+
+      # Production proof building still refuses signing keys with disallowed usage.
+      assert {:error, {:signing_failed, _reason}} =
+               Proof.build(Map.put(ec_map, "use", "enc"), "GET", "https://api.example/x")
+
+      assert {:error, {:signing_failed, _reason}} =
+               Proof.build(
+                 Map.put(ec_map, "key_ops", ["encrypt"]),
+                 "GET",
+                 "https://api.example/x"
+               )
+
+      assert {:error, {:signing_failed, _reason}} =
+               Proof.build(
+                 Map.put(ec_map, "key_ops", ["verify"]),
+                 "GET",
+                 "https://api.example/x"
+               )
+    end
+
+    test "preserves disallowed key usage metadata for ML-DSA proofs when supported" do
+      MldsaFixtures.assert_runtime_capability!()
+      mldsa_jwk = MldsaFixtures.rfc_private_jwk()
+
+      if Attesto.MLDSA.supported?("ML-DSA-44") do
+        for metadata <- [%{"use" => "enc"}, %{"key_ops" => ["encrypt"]}, %{"key_ops" => ["sign"]}] do
+          disallowed = Map.merge(mldsa_jwk, metadata)
+
+          proof =
+            Fixture.invalid_proof(disallowed, :wrong_htm, "GET", "https://api.example/x", post_quantum: true)
+
+          assert {:error, :invalid_jwk} =
+                   Attesto.DPoP.verify_proof(proof,
+                     http_method: "GET",
+                     http_uri: "https://api.example/x",
+                     post_quantum: true
+                   )
+        end
+
+        assert {:error, :invalid_key} =
+                 Proof.build(
+                   Map.put(mldsa_jwk, "use", "enc"),
+                   "GET",
+                   "https://api.example/x",
+                   post_quantum: true
+                 )
+      else
+        assert_raise ArgumentError, fn ->
+          Fixture.invalid_proof(Map.put(mldsa_jwk, "use", "enc"), :wrong_htm, "GET", "https://api.example/x",
+            post_quantum: true
+          )
+        end
+      end
     end
   end
 end

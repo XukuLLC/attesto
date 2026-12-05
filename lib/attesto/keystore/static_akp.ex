@@ -10,11 +10,27 @@ defmodule Attesto.Keystore.StaticAKP do
       config :attesto, Attesto.Keystore.StaticAKP,
         signing_jwk: JSON.decode!(System.fetch_env!("OAUTH_MLDSA_PRIVATE_JWK")),
         verification_jwks: [incoming_or_outgoing_akp_public_jwk],
-        verification_pems: [outgoing_rsa_public_pem]
+        verification_pems: [outgoing_rsa_public_pem],
+        # Required when the outgoing RSA key signed PS256 (or an OKP key used legacy EdDSA):
+        # RSA PEMs infer RS256 by default without an explicit `key_algs` mapping.
+        key_algs: %{Attesto.Key.kid(outgoing_rsa_public_pem) => "PS256"}
 
   When `verification_jwks` is omitted or empty it defaults to the public half
   of `signing_jwk`. Once ML-DSA becomes the current signer, retain the outgoing
-  classical PEM until every token minted under it has expired.
+  classical PEM (and its `key_algs` entry if it signed `PS256` or legacy
+  `EdDSA`) until every token minted under it has expired and your rollback
+  window has closed.
+
+  ## Private-seed custody and memory lifetime
+
+  `:signing_jwk` is stored in the `:attesto` application environment in BEAM
+  memory for the lifetime of the VM. Erlang binaries are immutable and are not
+  zeroized on garbage collection, so the 32-byte FIPS 204 seed can be exposed
+  through `Application.get_all_env(:attesto)`, BEAM crash dumps
+  (`erl_crash.dump`), OS core dumps, Observer, or a remote shell. Restrict
+  crash/core dumps and avoid dumping application config to logs; when
+  non-extractable custody is required, implement `Attesto.Signer` backed by an
+  HSM or KMS instead of `StaticAKP`.
   """
 
   @behaviour Attesto.Keystore

@@ -179,7 +179,7 @@ defmodule Attesto.Discovery do
       "jwks_uri" => Keyword.get(opts, :jwks_uri, default_jwks_uri(config)),
       "grant_types_supported" => Keyword.get(opts, :grant_types_supported, @default_grant_types),
       "code_challenge_methods_supported" => ["S256"],
-      "dpop_signing_alg_values_supported" => DPoP.allowed_algs()
+      "dpop_signing_alg_values_supported" => DPoP.allowed_algs(post_quantum: config.post_quantum_signatures)
     }
 
     Enum.reduce(@host_fields, base, fn field, acc ->

@@ -127,7 +127,8 @@ defmodule Attesto.CryptoAudit do
 
     keys =
       keystore
-      |> Keystore.verification_keys()
+      |> Keystore.verification_inventory()
+      |> Map.fetch!(:keys)
       |> Enum.map(&key_report/1)
       |> Enum.uniq_by(& &1.kid)
 
@@ -184,8 +185,9 @@ defmodule Attesto.CryptoAudit do
 
   defp keystore_warnings(warnings, nil), do: warnings
 
-  defp keystore_warnings(warnings, %{keys: keys}) do
+  defp keystore_warnings(warnings, %{keys: keys, rotation: rotation}) do
     warnings
+    |> maybe_warn(:invalid_verification_key in rotation.issues, :invalid_verification_key)
     |> maybe_warn(Enum.any?(keys, &(not &1.post_quantum?)), :classical_signing_key_present)
     |> maybe_warn(Enum.any?(keys, &(is_integer(&1.rsa_bits) and &1.rsa_bits < 3072)), :rsa_below_3072_bits)
     |> maybe_warn(not Enum.any?(keys, & &1.post_quantum?), :no_post_quantum_signing_key)

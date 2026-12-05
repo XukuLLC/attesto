@@ -35,15 +35,22 @@ if Code.ensure_loaded?(Plug.Conn) do
     @type scheme :: :bearer | :dpop
 
     @doc """
-    Respond 401 with a `Bearer` challenge and an empty JSON object body `{}` when a
-    request omits credentials (RFC 6750 §3.1). Honors `:send_error`,
+    Respond 401 with a challenge and an empty JSON object body `{}` when a
+    request omits credentials (RFC 6750 §3.1). The two-argument form uses
+    `Bearer`; pass `:dpop` to the three-argument form for a DPoP-only resource.
+    Honors `:send_error`,
     `:www_authenticate`, `:no_store`, `:resource_metadata`, and `:challenge_scopes`
     as in `unauthorized/4`. Halts.
     """
     @spec missing_credentials(Plug.Conn.t(), keyword()) :: Plug.Conn.t()
     def missing_credentials(conn, opts \\ []) do
-      params = unauthorized_params(conn, opts)
-      challenge_str = if params == [], do: "Bearer", else: challenge(:bearer, params)
+      missing_credentials(conn, :bearer, opts)
+    end
+
+    @spec missing_credentials(Plug.Conn.t(), scheme(), keyword()) :: Plug.Conn.t()
+    def missing_credentials(conn, scheme, opts) when scheme in [:bearer, :dpop] do
+      params = unauthorized_params(conn, scheme, opts)
+      challenge_str = if params == [], do: scheme_label(scheme), else: challenge(scheme, params)
 
       conn
       |> put_no_store(opts)
@@ -72,7 +79,9 @@ if Code.ensure_loaded?(Plug.Conn) do
     """
     @spec unauthorized(Plug.Conn.t(), scheme(), String.t(), keyword()) :: Plug.Conn.t()
     def unauthorized(conn, scheme, error, opts \\ []) do
-      params = [{"error", error} | description_param(opts)] ++ unauthorized_params(conn, opts)
+      params =
+        [{"error", error} | description_param(opts)] ++
+          unauthorized_params(conn, scheme, opts)
 
       conn
       |> maybe_put_dpop_nonce(Keyword.get(opts, :dpop_nonce))
@@ -99,7 +108,7 @@ if Code.ensure_loaded?(Plug.Conn) do
 
       params =
         [{"error", "insufficient_user_authentication"}, {"error_description", description}] ++
-          step_up_params(challenge) ++ unauthorized_params(conn, opts)
+          step_up_params(challenge) ++ unauthorized_params(conn, scheme, opts)
 
       conn
       |> put_no_store(opts)
@@ -150,7 +159,7 @@ if Code.ensure_loaded?(Plug.Conn) do
           {"error", "insufficient_scope"},
           {"error_description", description},
           {"scope", scope}
-        ] ++ resource_metadata_param(conn, opts)
+        ] ++ resource_metadata_param(conn, opts) ++ dpop_alg_param(conn, scheme, opts)
 
       # Thread the host transport hooks exactly as `unauthorized/4` does. The
       # `error_description` is owned here, so it is forced into `opts` before
@@ -196,14 +205,8 @@ if Code.ensure_loaded?(Plug.Conn) do
     """
     @spec format_challenge(:bearer | :dpop | atom(), [{atom() | String.t(), String.t()}]) :: String.t()
     def format_challenge(scheme, params) do
-      scheme_label =
-        case scheme do
-          :dpop -> "DPoP"
-          _ -> "Bearer"
-        end
-
       param_str = Enum.map_join(params, ", ", fn {k, v} -> ~s(#{k}="#{escape(v)}") end)
-      scheme_label <> " " <> param_str
+      scheme_label(scheme) <> " " <> param_str
     end
 
     defp challenge(scheme, params), do: format_challenge(scheme, params)
@@ -215,9 +218,22 @@ if Code.ensure_loaded?(Plug.Conn) do
       end
     end
 
-    defp unauthorized_params(conn, opts) do
-      resource_metadata_param(conn, opts) ++ challenge_scope_param(conn, opts)
+    defp unauthorized_params(conn, scheme, opts) do
+      resource_metadata_param(conn, opts) ++
+        challenge_scope_param(conn, opts) ++ dpop_alg_param(conn, scheme, opts)
     end
+
+    defp dpop_alg_param(conn, :dpop, opts) do
+      case Keyword.get(opts, :dpop_algs, conn.private[:attesto_dpop_algs]) do
+        algs when is_list(algs) and algs != [] -> [{"algs", Enum.join(algs, " ")}]
+        _other -> []
+      end
+    end
+
+    defp dpop_alg_param(_conn, _scheme, _opts), do: []
+
+    defp scheme_label(:dpop), do: "DPoP"
+    defp scheme_label(_scheme), do: "Bearer"
 
     defp challenge_scope_param(conn, opts) do
       if callback?(Keyword.get(opts, :www_authenticate), 2) do
@@ -343,6 +359,7 @@ else
                  "Add {:plug, \"~> 1.16\"} to your deps."
 
     def missing_credentials(_conn, _opts \\ []), do: raise(@dep_error)
+    def missing_credentials(_conn, _scheme, _opts), do: raise(@dep_error)
     def unauthorized(_conn, _scheme, _error, _opts \\ []), do: raise(@dep_error)
 
     def insufficient_user_authentication(_conn, _scheme, _challenge, _opts \\ []), do: raise(@dep_error)
