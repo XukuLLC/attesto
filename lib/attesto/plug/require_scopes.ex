@@ -25,6 +25,10 @@ if Code.ensure_loaded?(Plug.Conn) do
         `Attesto.Plug.OAuthError.unauthorized/4`, for the built-in 401 challenge.
       * `:allow_http` - permits an HTTP `:resource_metadata` URL for deliberate
         development use. Defaults to `false`.
+      * `:dpop_bound_access_tokens_required` - makes the unauthenticated 401 a
+        DPoP challenge. `:dpop_algs` supplies the verifier's exact advertised
+        algorithm list when this plug is used outside `ProtectResource`; the
+        composed pipeline propagates it automatically.
       * `:send_error`, `:www_authenticate`, `:no_store` - the transport hooks
         `Attesto.Plug.OAuthError` honors, threaded onto BOTH the 403 and the 401
         this plug renders so a host can override the response envelope and inject
@@ -40,16 +44,26 @@ if Code.ensure_loaded?(Plug.Conn) do
 
     @behaviour Plug
 
+    alias Attesto.DPoP
     alias Attesto.Plug.OAuthError
     alias Attesto.Scope
 
     @default_claims_key :attesto_claims
 
-    @transport_keys [:send_error, :www_authenticate, :no_store, :challenge_scopes, :allow_http]
+    @transport_keys [
+      :send_error,
+      :www_authenticate,
+      :no_store,
+      :challenge_scopes,
+      :allow_http,
+      :dpop_algs,
+      :dpop_bound_access_tokens_required
+    ]
 
     @impl Plug
     def init(scopes) when is_list(scopes) do
       {required, claims_key, resource_metadata, hierarchy, transport} = normalize(scopes)
+      transport = normalize_dpop_transport!(transport)
       OAuthError.validate_challenge_scopes!(transport)
 
       if required == [] do
@@ -106,9 +120,11 @@ if Code.ensure_loaded?(Plug.Conn) do
           )
 
         _ ->
+          transport = put_default_dpop_algs(conn, transport)
+
           OAuthError.unauthorized(
             conn,
-            :bearer,
+            unauthenticated_scheme(conn, transport),
             "invalid_token",
             error_opts(resource_metadata, transport, description: "request is not authenticated")
           )
@@ -133,6 +149,44 @@ if Code.ensure_loaded?(Plug.Conn) do
     # bearer or mTLS-bound token (no `cnf.jkt`) gets the `Bearer` challenge.
     defp scheme_of(%{"cnf" => %{"jkt" => jkt}}) when is_binary(jkt), do: :dpop
     defp scheme_of(_claims), do: :bearer
+
+    defp unauthenticated_scheme(conn, transport) do
+      if Keyword.get(transport, :dpop_bound_access_tokens_required, false) or
+           conn.private[:attesto_dpop_required] == true,
+         do: :dpop,
+         else: :bearer
+    end
+
+    defp normalize_dpop_transport!(transport) do
+      required = Keyword.get(transport, :dpop_bound_access_tokens_required, false)
+
+      if not is_boolean(required) do
+        raise ArgumentError, ":dpop_bound_access_tokens_required must be a boolean"
+      end
+
+      case Keyword.get(transport, :dpop_algs) do
+        nil ->
+          transport
+
+        algs when is_list(algs) ->
+          if algs != [] and Enum.all?(algs, &(is_binary(&1) and &1 != "")),
+            do: transport,
+            else: raise(ArgumentError, ":dpop_algs must be a non-empty list of algorithm strings")
+
+        _invalid ->
+          raise ArgumentError, ":dpop_algs must be a non-empty list of algorithm strings"
+      end
+    end
+
+    defp put_default_dpop_algs(conn, transport) do
+      if Keyword.get(transport, :dpop_bound_access_tokens_required, false) and
+           not Keyword.has_key?(transport, :dpop_algs) and
+           not is_list(conn.private[:attesto_dpop_algs]) do
+        Keyword.put(transport, :dpop_algs, DPoP.allowed_algs())
+      else
+        transport
+      end
+    end
 
     defp normalize(scopes) do
       if Keyword.keyword?(scopes) and scopes != [] do

@@ -41,6 +41,10 @@ if Code.ensure_loaded?(Plug.Conn) do
       * `:dpop_replay_unprotected_acknowledged?` - set to `true` to allow
         DPoP requests through WITHOUT `:replay_check`, accepting that
         captured proofs are replayable. Off by default (fail closed).
+      * `:dpop_bound_access_tokens_required` - set to `true` to reject Bearer
+        presentation and require a DPoP-bound access token and proof for every
+        request. Defaults to `false` and requires DPoP to be enabled with a
+        replay check (or the explicit unprotected acknowledgement above).
       * `:nonce_check` - the DPoP `:nonce_check` callback
         (`(nonce | nil) -> :ok | {:error, :use_dpop_nonce}`).
       * `:nonce_issue` - a zero-arity function returning a fresh DPoP nonce
@@ -186,6 +190,7 @@ if Code.ensure_loaded?(Plug.Conn) do
       end
 
       validate_htu_options!(opts, Keyword.get(init_opts, :require_dpop_pin?, true))
+      validate_dpop_required!(opts)
       OAuthError.validate_challenge_scopes!(opts)
 
       opts
@@ -197,6 +202,25 @@ if Code.ensure_loaded?(Plug.Conn) do
       validate_htu_fn!(opts)
       validate_origin_opt!(opts)
       if require_dpop_pin?, do: require_dpop_pin!(opts)
+    end
+
+    defp validate_dpop_required!(opts) do
+      case Keyword.get(opts, :dpop_bound_access_tokens_required, false) do
+        false ->
+          :ok
+
+        true ->
+          if not accepts_dpop?(opts) do
+            raise ArgumentError,
+                  "Attesto.Plug.Authenticate: :dpop_bound_access_tokens_required requires " <>
+                    ":replay_check or dpop_replay_unprotected_acknowledged?: true"
+          end
+
+        other ->
+          raise ArgumentError,
+                "Attesto.Plug.Authenticate: :dpop_bound_access_tokens_required must be a boolean; " <>
+                  "got #{inspect(other)}"
+      end
     end
 
     defp validate_htu_fn!(opts) do
@@ -249,12 +273,19 @@ if Code.ensure_loaded?(Plug.Conn) do
     @impl Plug
     def call(conn, opts) do
       config = resolve_config(opts)
+      opts = put_dpop_challenge_algs(opts, config)
+
+      conn =
+        conn
+        |> put_private(:attesto_dpop_algs, Keyword.get(opts, :dpop_algs))
+        |> put_private(:attesto_dpop_required, dpop_required?(opts))
 
       # The DPoP proof is verified before the token (its `jkt` is an input to
       # token verification), but its replay identity is claimed only after - see
       # `verify_dpop_proof/4`. Claiming earlier would let an unauthenticated
       # request write to the replay store.
       with {:ok, scheme, token} <- authorization(conn, opts),
+           :ok <- require_dpop_scheme(scheme, opts),
            {:ok, dpop_jkt, dpop_replay_key, dpop_jti, replay_ttl} <- verify_dpop(conn, scheme, token, config, opts),
            {:ok, mtls_thumb} <- cert_thumbprint(conn, opts),
            {:ok, claims} <- verify_token(config, token, dpop_jkt, mtls_thumb, opts),
@@ -292,7 +323,7 @@ if Code.ensure_loaded?(Plug.Conn) do
         {:certificate_error, reason} ->
           OAuthError.unauthorized(
             conn,
-            :bearer,
+            challenge_scheme(conn, opts),
             "invalid_token",
             error_opts(opts, maybe_description(opts, reason, "token verification failed"))
           )
@@ -300,7 +331,7 @@ if Code.ensure_loaded?(Plug.Conn) do
         {:token_error, reason} ->
           OAuthError.unauthorized(
             conn,
-            token_error_scheme(conn, reason),
+            token_error_scheme(conn, reason, opts),
             "invalid_token",
             error_opts(opts, maybe_description(opts, reason, "token verification failed"))
           )
@@ -326,6 +357,12 @@ if Code.ensure_loaded?(Plug.Conn) do
         [] -> fallback_authorization(conn, opts)
         _ -> :malformed
       end
+    end
+
+    defp require_dpop_scheme(:dpop, _opts), do: :ok
+
+    defp require_dpop_scheme(:bearer, opts) do
+      if dpop_required?(opts), do: {:token_error, :dpop_proof_required}, else: :ok
     end
 
     @sender_constraint_reasons ~w(
@@ -744,11 +781,11 @@ if Code.ensure_loaded?(Plug.Conn) do
 
     defp missing_authorization(conn, opts) do
       if Keyword.get(opts, :missing_credentials_challenge) == :bare_bearer do
-        OAuthError.missing_credentials(conn, error_opts(opts, []))
+        OAuthError.missing_credentials(conn, challenge_scheme(conn, opts), error_opts(opts, []))
       else
         OAuthError.unauthorized(
           conn,
-          :bearer,
+          challenge_scheme(conn, opts),
           "invalid_token",
           error_opts(opts, description: "missing or malformed Authorization header")
         )
@@ -763,7 +800,7 @@ if Code.ensure_loaded?(Plug.Conn) do
 
       OAuthError.unauthorized(
         conn,
-        :bearer,
+        challenge_scheme(conn, opts),
         "invalid_token",
         error_opts(opts, description: description)
       )
@@ -863,8 +900,14 @@ if Code.ensure_loaded?(Plug.Conn) do
     # such a binding failure with a `DPoP` challenge so the client knows
     # to re-present the token under the DPoP scheme. Steer there
     # regardless of whether this particular request carried a DPoP header.
-    defp token_error_scheme(_conn, :dpop_proof_required), do: :dpop
-    defp token_error_scheme(conn, _reason), do: scheme_for(conn)
+    defp token_error_scheme(_conn, :dpop_proof_required, _opts), do: :dpop
+    defp token_error_scheme(conn, _reason, opts), do: challenge_scheme(conn, opts)
+
+    defp challenge_scheme(conn, opts) do
+      if dpop_required?(opts), do: :dpop, else: scheme_for(conn)
+    end
+
+    defp dpop_required?(opts), do: Keyword.get(opts, :dpop_bound_access_tokens_required, false) == true
 
     defp scheme_for(conn) do
       case get_req_header(conn, "dpop") do
@@ -878,8 +921,39 @@ if Code.ensure_loaded?(Plug.Conn) do
 
     defp error_opts(opts, extra) do
       opts
-      |> Keyword.take([:send_error, :www_authenticate, :no_store, :resource_metadata, :challenge_scopes, :allow_http])
+      |> Keyword.take([
+        :send_error,
+        :www_authenticate,
+        :no_store,
+        :resource_metadata,
+        :challenge_scopes,
+        :dpop_algs,
+        :allow_http
+      ])
       |> Keyword.merge(extra)
+    end
+
+    @doc false
+    @spec dpop_challenge_options(keyword()) :: keyword()
+    def dpop_challenge_options(opts) when is_list(opts) do
+      if accepts_dpop?(opts) do
+        config = if Keyword.has_key?(opts, :config), do: resolve_config(opts)
+        put_dpop_challenge_algs(opts, config)
+      else
+        Keyword.delete(opts, :dpop_algs)
+      end
+    end
+
+    defp put_dpop_challenge_algs(opts, config) do
+      if accepts_dpop?(opts) do
+        Keyword.put(
+          opts,
+          :dpop_algs,
+          DPoP.allowed_algs(post_quantum: post_quantum_signatures?(config))
+        )
+      else
+        Keyword.delete(opts, :dpop_algs)
+      end
     end
 
     # RFC 9470: evaluate the (init-parsed) route step-up requirement against the

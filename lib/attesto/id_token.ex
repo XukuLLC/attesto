@@ -404,7 +404,8 @@ defmodule Attesto.IDToken do
   defp check_header_typ(_header, true), do: {:error, :unexpected_typ}
   defp check_header_typ(_header, false), do: :ok
 
-  defp verify_against_trusted(config, jwt, header), do: Attesto.Token.verify_against_trusted(config, jwt, header)
+  defp verify_against_trusted(config, jwt, header),
+    do: Attesto.Token.verify_against_keystore(config, config.keystore, jwt, header)
 
   # ----- internal: claim checks -----
 

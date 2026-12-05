@@ -50,6 +50,7 @@ defmodule Attesto.Config do
   can never shadow a protocol claim.
   """
 
+  alias Attesto.Keystore.StaticAKP
   alias Attesto.PrincipalKind
 
   @enforce_keys [:issuer, :audience, :keystore, :principal_kinds]
@@ -137,6 +138,7 @@ defmodule Attesto.Config do
     validate_token_endpoint_path!(config.token_endpoint_path)
     validate_access_token_header_typ!(config.access_token_header_typ)
     validate_boolean!(:post_quantum_signatures, config.post_quantum_signatures)
+    validate_post_quantum_access_token_policy!(config)
 
     config
   end
@@ -348,6 +350,45 @@ defmodule Attesto.Config do
 
   defp validate_boolean!(field, other) do
     raise ArgumentError, "Attesto.Config #{field} must be a boolean; got #{inspect(other)}"
+  end
+
+  defp validate_post_quantum_access_token_policy!(%__MODULE__{post_quantum_signatures: true}), do: :ok
+
+  defp validate_post_quantum_access_token_policy!(%__MODULE__{post_quantum_signatures: false} = config) do
+    access_keystore = access_token_keystore(config)
+
+    cond do
+      access_keystore == StaticAKP ->
+        raise ArgumentError,
+              "Attesto.Config access-token keystore #{inspect(access_keystore)} signs with post-quantum " <>
+                "ML-DSA keys and requires post_quantum_signatures: true"
+
+      Attesto.Signer.external?(access_keystore) ->
+        validate_external_post_quantum_alg!(access_keystore)
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_external_post_quantum_alg!(access_keystore) do
+    with {:ok, alg} <- discover_external_signing_alg(access_keystore),
+         true <- Attesto.SigningAlg.post_quantum_alg?(alg) do
+      raise ArgumentError,
+            "Attesto.Config access-token keystore #{inspect(access_keystore)} signs with #{alg} " <>
+              "and requires post_quantum_signatures: true"
+    else
+      _other -> :ok
+    end
+  end
+
+  defp discover_external_signing_alg(keystore) do
+    jwk = Attesto.Signer.signing_jwk!(keystore)
+    {:ok, Attesto.SigningAlg.for_jwk(keystore, jwk, signing?: true)}
+  rescue
+    _error -> :unknown
+  catch
+    _kind, _reason -> :unknown
   end
 
   defp assert_unique!(kinds, fun, label) do

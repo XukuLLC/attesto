@@ -32,9 +32,30 @@ defmodule Attesto.Keystore do
   signing key and mixed classical/PQ verification overlap.
   """
 
-  alias Attesto.{Key, SigningAlg, Thumbprint}
+  alias Attesto.{Key, SigningAlg, Telemetry, Thumbprint}
+
+  @max_reported_invalid_keys 32
+  @max_verification_pem_bytes 64 * 1_024
 
   @type key_metadata :: %{optional(:not_after) => DateTime.t() | non_neg_integer()}
+
+  @type invalid_key_reason ::
+          :weak_key
+          | :oversized_key
+          | :malformed_key
+          | :malformed_jwk
+          | :unsupported_key
+          | :private_material
+          | :invalid_use
+          | :alg_mismatch
+          | :incompatible_key
+          | :invalid_callback
+
+  @type invalid_verification_key :: %{
+          source: :verification_pems | :verification_jwks,
+          index: non_neg_integer() | nil,
+          reason: invalid_key_reason()
+        }
 
   @type rotation_key :: %{
           kid: String.t(),
@@ -51,6 +72,8 @@ defmodule Attesto.Keystore do
           overlap?: boolean(),
           key_count: non_neg_integer(),
           keys: [rotation_key()],
+          invalid_verification_key_count: non_neg_integer(),
+          invalid_verification_keys: [invalid_verification_key()],
           unknown_metadata_kids: [String.t()],
           issues: [atom()]
         }
@@ -150,7 +173,13 @@ defmodule Attesto.Keystore do
     signing_jwk = signing_context.jwk
     {:ok, signing_kid} = Thumbprint.of_jwk(signing_jwk)
     signing_alg = signing_context.alg
-    verification_keys = verification_keys(keystore)
+
+    %{
+      keys: verification_keys,
+      invalid_keys: invalid_verification_keys,
+      invalid_count: invalid_verification_key_count
+    } = verification_inventory(keystore)
+
     verification_kids = Enum.map(verification_keys, & &1.kid)
     metadata = verification_metadata(keystore)
     unknown_metadata_kids = validate_metadata!(metadata, verification_kids)
@@ -162,7 +191,7 @@ defmodule Attesto.Keystore do
 
     issues =
       keys
-      |> rotation_issues(signing_kid, signing_alg, unknown_metadata_kids)
+      |> rotation_issues(signing_kid, signing_alg, unknown_metadata_kids, invalid_verification_key_count)
       |> maybe_issue(not signing_probe(signing_context, verification_keys), :signing_key_mismatch)
 
     %{
@@ -172,6 +201,8 @@ defmodule Attesto.Keystore do
       overlap?: length(keys) > 1,
       key_count: length(keys),
       keys: keys,
+      invalid_verification_key_count: invalid_verification_key_count,
+      invalid_verification_keys: invalid_verification_keys,
       unknown_metadata_kids: unknown_metadata_kids,
       issues: issues
     }
@@ -217,88 +248,279 @@ defmodule Attesto.Keystore do
 
   Each entry contains the public verification key, RFC 7638 `kid`, and trusted
   algorithm. PEM and JWK callbacks may be used together for a classical/PQ
-  rotation window. Malformed keys and incompatible algorithm metadata raise at
-  configuration time.
+  rotation window. The inventory is returned only when every configured entry
+  is valid and it contains the current signing key. An invalid callback, an
+  empty or partial inventory, private key material, or a missing current signer
+  raises `ArgumentError` instead of silently publishing or trusting a subset.
+
+  Request-time token verification requires a complete, non-empty verification
+  inventory but does not consult the current signer, so verification remains
+  available while an HSM/KMS signing callback is offline. JWKS publication and
+  direct calls additionally require the current signer to be present and raise
+  so operators cannot mistake a partial trust set for a healthy one.
+  `rotation_health/2` and `Attesto.CryptoAudit.report/1` remain the diagnostic
+  APIs and report a bounded list of rejected entries.
   """
   @spec verification_keys(module()) :: [
           %{required(:jwk) => JOSE.JWK.t() | map(), required(:kid) => String.t(), required(:alg) => String.t()}
         ]
   def verification_keys(keystore) when is_atom(keystore) do
+    case verification_keys_result(keystore) do
+      {:ok, keys} ->
+        keys
+
+      {:error, reason, invalid_count} ->
+        raise ArgumentError,
+              "#{inspect(keystore)} verification inventory is unusable " <>
+                "(#{reason}; rejected entries: #{invalid_count})"
+    end
+  end
+
+  @doc false
+  @spec verification_keys_result(module()) ::
+          {:ok,
+           [
+             %{required(:jwk) => JOSE.JWK.t() | map(), required(:kid) => String.t(), required(:alg) => String.t()}
+           ]}
+          | {:error,
+             :invalid_verification_key
+             | :empty_verification_set
+             | :signing_key_unavailable
+             | :signing_key_not_published, non_neg_integer()}
+  def verification_keys_result(keystore) when is_atom(keystore) do
+    inventory = verification_inventory(keystore)
+
+    case strict_inventory_error(keystore, inventory) do
+      nil ->
+        {:ok, inventory.keys}
+
+      reason ->
+        Telemetry.keystore_verification_keys_failed(keystore, reason, inventory.invalid_count)
+        {:error, reason, inventory.invalid_count}
+    end
+  end
+
+  @doc false
+  @spec verification_keys_for_verification(module()) ::
+          {:ok,
+           [
+             %{required(:jwk) => JOSE.JWK.t() | map(), required(:kid) => String.t(), required(:alg) => String.t()}
+           ]}
+          | {:error, :invalid_verification_key | :empty_verification_set, non_neg_integer()}
+  def verification_keys_for_verification(keystore) when is_atom(keystore) do
+    inventory = verification_inventory(keystore)
+
+    case verification_inventory_error(inventory) do
+      nil ->
+        {:ok, inventory.keys}
+
+      reason ->
+        Telemetry.keystore_verification_keys_failed(keystore, reason, inventory.invalid_count)
+        {:error, reason, inventory.invalid_count}
+    end
+  end
+
+  @doc false
+  @spec verification_inventory(module()) :: %{
+          keys: [
+            %{required(:jwk) => JOSE.JWK.t() | map(), required(:kid) => String.t(), required(:alg) => String.t()}
+          ],
+          invalid_keys: [invalid_verification_key()],
+          invalid_count: non_neg_integer()
+        }
+  def verification_inventory(keystore) when is_atom(keystore) do
     validate!(keystore)
 
-    pem_keys =
-      keystore
-      |> verification_pems!()
-      |> Enum.map(fn pem ->
-        jwk = Key.jwk(pem)
-        verification_key!(keystore, jwk)
-      end)
+    {pem_keys, pem_invalid} = load_verification_pems(keystore)
+    {jwk_keys, jwk_invalid} = load_verification_jwks(keystore)
+    all_invalid = pem_invalid ++ jwk_invalid
 
-    jwk_keys =
-      keystore
-      |> verification_jwks!()
-      |> Enum.map(&verification_key!(keystore, &1))
-
-    (pem_keys ++ jwk_keys)
-    |> Enum.uniq_by(& &1.kid)
+    %{
+      keys: (pem_keys ++ jwk_keys) |> Enum.uniq_by(& &1.kid),
+      invalid_keys: Enum.take(all_invalid, @max_reported_invalid_keys),
+      invalid_count: length(all_invalid)
+    }
   end
 
-  defp verification_pems!(keystore) do
-    if function_exported?(keystore, :verification_pems, 0) do
-      validate_verification_pems!(keystore, keystore.verification_pems())
-    else
-      []
-    end
-  end
+  defp verification_inventory_error(%{invalid_count: invalid_count}) when invalid_count > 0,
+    do: :invalid_verification_key
 
-  defp validate_verification_pems!(keystore, value) do
-    case value do
-      pems when is_list(pems) ->
-        if Enum.all?(pems, &(is_binary(&1) and byte_size(&1) > 0)) do
-          pems
+  defp verification_inventory_error(%{keys: []}), do: :empty_verification_set
+  defp verification_inventory_error(_inventory), do: nil
+
+  defp strict_inventory_error(keystore, inventory) do
+    case verification_inventory_error(inventory) do
+      nil ->
+        with {:ok, signing_kid} <- current_signing_kid(keystore),
+             true <- Enum.any?(inventory.keys, &(&1.kid == signing_kid)) do
+          nil
         else
-          raise ArgumentError,
-                "#{inspect(keystore)}.verification_pems/0 must return only non-empty PEM binaries"
+          {:error, :signing_key_unavailable} -> :signing_key_unavailable
+          false -> :signing_key_not_published
         end
 
-      other ->
-        raise ArgumentError,
-              "#{inspect(keystore)}.verification_pems/0 must return a list; got #{inspect(other)}"
+      reason ->
+        reason
     end
   end
 
-  defp verification_jwks!(keystore) do
-    if function_exported?(keystore, :verification_jwks, 0) do
-      case keystore.verification_jwks() do
-        jwks when is_list(jwks) ->
-          jwks
-
-        other ->
-          raise ArgumentError, "#{inspect(keystore)}.verification_jwks/0 must return a list; got #{inspect(other)}"
-      end
+  defp current_signing_kid(keystore) do
+    with %{jwk: jwk} <- Attesto.JWS.current_signing_context(keystore),
+         {:ok, kid} <- Thumbprint.of_jwk(jwk) do
+      {:ok, kid}
     else
-      []
-    end
-  end
-
-  defp verification_key!(keystore, key) do
-    public = Key.public_map(key)
-    parsed = if public["kty"] == "AKP", do: public, else: JOSE.JWK.from_map(public)
-    alg = SigningAlg.for_jwk(keystore, parsed)
-
-    case Key.verification_jwk(public, alg: alg) do
-      {:ok, jwk} ->
-        {:ok, kid} = Thumbprint.of_jwk(public)
-        %{jwk: jwk, kid: kid, alg: alg}
-
-      {:error, reason} ->
-        raise ArgumentError, "invalid verification JWK: #{reason}"
+      _other -> {:error, :signing_key_unavailable}
     end
   rescue
-    error in ArgumentError -> reraise error, __STACKTRACE__
-    _error -> raise ArgumentError, "invalid verification JWK"
+    _error -> {:error, :signing_key_unavailable}
   catch
-    _kind, _reason -> raise ArgumentError, "invalid verification JWK"
+    _kind, _reason -> {:error, :signing_key_unavailable}
+  end
+
+  defp load_verification_pems(keystore) do
+    if function_exported?(keystore, :verification_pems, 0) do
+      case safe_callback(keystore, :verification_pems) do
+        {:ok, pems} when is_list(pems) ->
+          partition_entries(pems, :verification_pems, &parse_verification_pem(keystore, &1))
+
+        _invalid ->
+          {[], [%{source: :verification_pems, index: nil, reason: :invalid_callback}]}
+      end
+    else
+      {[], []}
+    end
+  end
+
+  defp load_verification_jwks(keystore) do
+    if function_exported?(keystore, :verification_jwks, 0) do
+      case safe_callback(keystore, :verification_jwks) do
+        {:ok, jwks} when is_list(jwks) ->
+          partition_entries(jwks, :verification_jwks, &parse_verification_jwk(keystore, &1))
+
+        _invalid ->
+          {[], [%{source: :verification_jwks, index: nil, reason: :invalid_callback}]}
+      end
+    else
+      {[], []}
+    end
+  end
+
+  defp safe_callback(keystore, fun) do
+    {:ok, apply(keystore, fun, [])}
+  rescue
+    _error -> :error
+  catch
+    _kind, _reason -> :error
+  end
+
+  defp partition_entries(entries, source, parser) do
+    {valid, invalid} =
+      entries
+      |> Enum.with_index()
+      |> Enum.reduce({[], []}, fn {entry, index}, {valid_acc, invalid_acc} ->
+        case parser.(entry) do
+          {:ok, key} ->
+            {[key | valid_acc], invalid_acc}
+
+          {:error, reason} ->
+            {valid_acc, [%{source: source, index: index, reason: reason} | invalid_acc]}
+        end
+      end)
+
+    {Enum.reverse(valid), Enum.reverse(invalid)}
+  end
+
+  defp parse_verification_pem(keystore, pem) when is_binary(pem) and byte_size(pem) in 1..@max_verification_pem_bytes do
+    with {:ok, jwk} <- Key.import_pem(pem),
+         {:ok, public} <- safe_public_map(jwk),
+         {:ok, alg} <- resolve_keystore_alg(keystore, jwk),
+         {:ok, verified} <- Key.verification_jwk(public, alg: alg),
+         {:ok, kid} <- Thumbprint.of_jwk(public) do
+      {:ok, %{jwk: verified, kid: kid, alg: alg}}
+    end
+  rescue
+    _error -> {:error, :malformed_key}
+  catch
+    _kind, _reason -> {:error, :malformed_key}
+  end
+
+  defp parse_verification_pem(_keystore, pem) when is_binary(pem) and byte_size(pem) > @max_verification_pem_bytes,
+    do: {:error, :oversized_key}
+
+  defp parse_verification_pem(_keystore, _other), do: {:error, :malformed_key}
+
+  defp parse_verification_jwk(keystore, %JOSE.JWK{keys: :undefined} = jwk) do
+    {_meta, fields} = JOSE.JWK.to_map(jwk)
+    parse_verification_jwk(keystore, fields)
+  rescue
+    _error -> {:error, :malformed_jwk}
+  catch
+    _kind, _reason -> {:error, :malformed_jwk}
+  end
+
+  defp parse_verification_jwk(_keystore, %JOSE.JWK{}), do: {:error, :malformed_jwk}
+
+  defp parse_verification_jwk(keystore, key) when is_map(key) do
+    with :ok <- check_single_jwk(key),
+         :ok <- check_no_private_members(key),
+         :ok <- check_rsa_params(key),
+         {:ok, initial_alg} <- initial_jwk_alg(key),
+         {:ok, parsed} <- Key.verification_jwk(key, alg: initial_alg),
+         {:ok, alg} <- resolve_keystore_alg(keystore, parsed),
+         {:ok, verified} <- Key.verification_jwk(key, alg: alg),
+         {:ok, kid} <- Thumbprint.of_jwk(key) do
+      {:ok, %{jwk: verified, kid: kid, alg: alg}}
+    end
+  rescue
+    _error -> {:error, :malformed_jwk}
+  catch
+    _kind, _reason -> {:error, :malformed_jwk}
+  end
+
+  defp parse_verification_jwk(_keystore, _other), do: {:error, :malformed_jwk}
+
+  defp safe_public_map(jwk) do
+    {:ok, Key.public_map(jwk)}
+  rescue
+    _error -> {:error, :malformed_key}
+  catch
+    _kind, _reason -> {:error, :malformed_key}
+  end
+
+  defp check_single_jwk(key) do
+    if Key.single_jwk_map?(key), do: :ok, else: {:error, :malformed_jwk}
+  end
+
+  defp check_no_private_members(key) do
+    if Key.private_members?(key), do: {:error, :private_material}, else: :ok
+  end
+
+  defp check_rsa_params(key) do
+    if SigningAlg.rsa_params_ok?(key), do: :ok, else: {:error, :oversized_key}
+  end
+
+  defp initial_jwk_alg(key) do
+    case Map.fetch(key, "alg") do
+      {:ok, alg} when is_binary(alg) -> {:ok, alg}
+      {:ok, _non_binary} -> {:error, :alg_mismatch}
+      :error -> infer_initial_jwk_alg(key)
+    end
+  end
+
+  defp infer_initial_jwk_alg(%{"kty" => "RSA"}), do: {:ok, "RS256"}
+  defp infer_initial_jwk_alg(%{"kty" => "EC", "crv" => "P-256"}), do: {:ok, "ES256"}
+  defp infer_initial_jwk_alg(%{"kty" => "EC", "crv" => "P-384"}), do: {:ok, "ES384"}
+  defp infer_initial_jwk_alg(%{"kty" => "EC", "crv" => "P-521"}), do: {:ok, "ES512"}
+  defp infer_initial_jwk_alg(%{"kty" => "OKP", "crv" => crv}) when crv in ["Ed25519", "Ed448"], do: {:ok, crv}
+  defp infer_initial_jwk_alg(%{"kty" => "AKP"}), do: {:error, :malformed_jwk}
+  defp infer_initial_jwk_alg(_key), do: {:error, :unsupported_key}
+
+  defp resolve_keystore_alg(keystore, jwk) do
+    {:ok, SigningAlg.for_jwk(keystore, jwk)}
+  rescue
+    _error -> {:error, :incompatible_key}
+  catch
+    _kind, _reason -> {:error, :incompatible_key}
   end
 
   defp verification_metadata(keystore) do
@@ -400,7 +622,7 @@ defmodule Attesto.Keystore do
     _kind, _reason -> false
   end
 
-  defp rotation_issues(keys, signing_kid, signing_alg, unknown_metadata_kids) do
+  defp rotation_issues(keys, signing_kid, signing_alg, unknown_metadata_kids, invalid_verification_key_count) do
     published_signing_alg =
       case Enum.find(keys, &(&1.kid == signing_kid)) do
         nil -> nil
@@ -414,6 +636,7 @@ defmodule Attesto.Keystore do
       is_binary(published_signing_alg) and published_signing_alg != signing_alg,
       :signing_algorithm_not_published
     )
+    |> maybe_issue(invalid_verification_key_count > 0, :invalid_verification_key)
     |> maybe_issue(Enum.any?(keys, &(&1.current? and &1.state == :expired)), :expired_signing_key)
     |> maybe_issue(Enum.any?(keys, &(&1.current? and &1.state == :expiring)), :expiring_signing_key)
     |> maybe_issue(Enum.any?(keys, &(not &1.current? and &1.state == :expired)), :expired_verification_key)
@@ -424,17 +647,20 @@ defmodule Attesto.Keystore do
   defp maybe_issue(issues, true, issue), do: issues ++ [issue]
   defp maybe_issue(issues, false, _issue), do: issues
 
+  @invalid_rotation_issues [
+    :empty_verification_set,
+    :signing_key_not_published,
+    :signing_key_mismatch,
+    :signing_algorithm_not_published,
+    :invalid_verification_key,
+    :expired_signing_key,
+    :unknown_verification_key_metadata
+  ]
+
+  defp rotation_status([]), do: :healthy
+
   defp rotation_status(issues) do
-    cond do
-      :empty_verification_set in issues -> :invalid
-      :signing_key_not_published in issues -> :invalid
-      :signing_key_mismatch in issues -> :invalid
-      :signing_algorithm_not_published in issues -> :invalid
-      :expired_signing_key in issues -> :invalid
-      :unknown_verification_key_metadata in issues -> :invalid
-      issues == [] -> :healthy
-      true -> :warning
-    end
+    if Enum.any?(issues, &(&1 in @invalid_rotation_issues)), do: :invalid, else: :warning
   end
 
   defp normalize_datetime!(%DateTime{} = value, _field), do: DateTime.truncate(value, :second)

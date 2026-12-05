@@ -57,6 +57,7 @@ if Code.ensure_loaded?(Plug.Conn) do
       :no_store,
       :resource_metadata,
       :challenge_scopes,
+      :dpop_bound_access_tokens_required,
       :allow_http,
       :claims_key,
       :scopes_key,
@@ -196,13 +197,18 @@ if Code.ensure_loaded?(Plug.Conn) do
     defp reject_unbound_connection(conn, protection) do
       claims_key = Keyword.get(protection.scope_opts, :claims_key, :attesto_claims)
 
+      challenge_opts = Authenticate.dpop_challenge_options(protection.authenticate)
+
       transport =
-        protection.scope_opts
+        challenge_opts
         |> Authenticate.oauth_error_opts()
+
+      scheme =
+        if Keyword.get(challenge_opts, :dpop_bound_access_tokens_required, false), do: :dpop, else: :bearer
 
       OAuthError.unauthorized(
         conn,
-        Auth.scheme(conn.assigns[claims_key]),
+        if(is_map(conn.assigns[claims_key]), do: Auth.scheme(conn.assigns[claims_key]), else: scheme),
         "invalid_token",
         Keyword.put(transport, :description, "request was not authenticated by this protected-resource boundary")
       )

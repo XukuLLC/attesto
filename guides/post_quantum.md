@@ -10,9 +10,14 @@ advertising a profile it does not satisfy.
 
 ## Recommended baseline
 
-1. Run a fully patched Erlang/OTP 29 release linked to OpenSSL 3.5 or later.
-   Keep the stricter security-patch floor in `SECURITY.md` even when an older
-   supported OTP release is otherwise sufficient.
+1. Run a fully patched Erlang/OTP 29 release linked to **OpenSSL 3.5 or later**
+   on every node that signs or verifies ML-DSA artifacts or validates RFC 9881
+   ML-DSA certificates. OTP 27 (27.3.4.19+) and OTP 28 (28.5.0.8+) — as well as
+   OTP 29 linked against OpenSSL 3.0–3.4 — continue to support all classical
+   paths and can parse, thumbprint, and publish RFC 9964 AKP JWKs, but fail
+   closed on ML-DSA cryptographic operations. Keep the stricter security-patch
+   floor in `SECURITY.md` even when an older supported OTP release is otherwise
+   sufficient.
 2. Use TLS 1.3 and prefer the RFC 10024 `X25519MLKEM768` hybrid group. Retain
    an approved classical fallback until every required peer interoperates.
 3. Use RSA keys of at least 3072 bits with PS256 when a current FAPI-compatible
@@ -21,9 +26,9 @@ advertising a profile it does not satisfy.
 4. Add RFC 9964 ML-DSA keys only to endpoints and peer relationships that have
    explicitly enabled the post-quantum policy. Publish old and new verification
    keys through the overlap window.
-5. Test issuance, verification, discovery, JWKS caching, rotation, revocation,
-   and failure handling against every participating implementation before
-   making the post-quantum key primary.
+5. Test issuance, verification, discovery, JWKS caching, HTTP header limits,
+   rotation, revocation, and failure handling against every participating
+   implementation before making the post-quantum key primary.
 
 TLS key agreement, certificate authentication, and application signatures are
 separate layers. A hybrid TLS connection does not make a classical certificate
@@ -45,9 +50,11 @@ mix attesto.crypto.audit --keystore MyApp.AttestoKeystore
 
 The report includes the OTP and crypto-library versions, ML-KEM and ML-DSA
 runtime capabilities, default TLS groups, Attesto signing and DPoP algorithms,
-and public keystore metadata. It does not print private key material. Treat the
-result as an inventory, not as certification of FIPS status or protocol
-interoperability.
+and public keystore metadata. Confirm that `capabilities.mldsa` lists the exact
+parameter sets you plan to deploy — OTP 29 alone is not sufficient if linked to
+an OpenSSL library earlier than 3.5. The audit does not print private key
+material; treat the result as an inventory, not as certification of FIPS status
+or protocol interoperability.
 
 ## Generate an RFC 9964 key
 
@@ -63,18 +70,72 @@ mix attesto.mldsa.generate \
   --public-out config/attesto-mldsa-public.jwk.json
 ```
 
-The task refuses to overwrite either path. It writes the private JWK as `0600`
-and the public JWK as `0644`, and verifies that the public key matches the seed
-before returning. Load the private JSON from secret storage; do not commit it
-or place it in application logs.
+The task refuses to overwrite either path, stages output inside a `0700`
+directory, and sets the private file to `0600` before writing secret bytes. It
+writes the public JWK as `0644`, checks that the public key and any embedded
+expanded private key match the seed before returning, and deletes the private
+output if writing the public output fails. Load the private JSON from secret
+storage; do not commit it or place it in application logs.
 
-Programmatic and test-only generation is available as
-`Attesto.MLDSA.generate_key/2`. `Attesto.MLDSA.import_pem/2` converts an
-existing matching PKCS#8/SPKI pair.
+### API return contracts
+
+- `Attesto.MLDSA.generate_key/2` and `Attesto.MLDSA.import_pem/2` return
+  `{:ok, private_jwk} | {:error, reason}` (such as `:unsupported`,
+  `:generation_failed`, `:malformed_key`, or `:key_mismatch`).
+- `Attesto.MLDSA.sign/2` returns
+  `{:ok, signature} | {:error, :malformed_jwk | :unsupported | :key_mismatch}`.
+- `Attesto.MLDSA.verify/3` returns a boolean (`true` or `false`); unsupported
+  runtimes return `false`, not an error tuple.
+- `Attesto.Test.DPoP.generate_key("ML-DSA-65")` returns the private JWK map
+  directly and raises `ArgumentError` on generation failure.
+- Higher-level verifiers fail closed with their standard errors when
+  post-quantum support is disabled or unavailable in the runtime:
+  `Attesto.Token.verify/3` returns `{:error, :invalid_signature}` and
+  `Attesto.DPoP.verify_proof/2` returns `{:error, :invalid_alg}`.
+
+### Private-seed lifetime and crash-dump caveat
+
+`Attesto.Keystore.StaticAKP` holds `:signing_jwk` (including its extractable
+32-byte FIPS 204 seed) in the `:attesto` application environment in BEAM memory
+for the lifetime of the VM. Erlang binaries are immutable and are not zeroized
+on garbage collection, so `Application.get_all_env(:attesto)`, BEAM crash dumps
+(`erl_crash.dump`), OS core dumps, Observer, and remote shells can expose the
+seed in plaintext. Restrict crash/core dumps, lock down remote debugging, and
+keep application env out of logs. When non-extractable key custody is required,
+implement `Attesto.Signer` backed by an HSM or KMS instead of `StaticAKP`.
+
+## Wire sizes and HTTP header limits
+
+ML-DSA public keys and signatures are substantially larger than RSA or ECDSA.
+Approximate compact-JWS wire sizes (before application-specific claims):
+
+| Algorithm | Raw public key | Raw signature | Typical access token | DPoP proof (no nonce) | DPoP proof (4 KiB nonce) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `ML-DSA-44` | 1,312 B | 2,420 B | ~3.6–4.2 KiB | 5,771 B | 11,247 B |
+| `ML-DSA-65` | 1,952 B | 3,309 B | ~4.8–5.5 KiB | 8,094 B | 13,570 B |
+| `ML-DSA-87` | 2,592 B | 4,627 B | ~6.5–7.5 KiB | 10,989 B | 16,465 B |
+
+The DPoP totals are regression-tested compact proofs built by
+`Attesto.Test.DPoP.proof/4` for `GET https://api.example/path`, with
+`jti: "proof-id"`; the last column adds a 4,096-byte ASCII nonce. They include
+the base64url-encoded protected header, payload, signature, and two separators.
+Real payload fields vary, so measure your own request profile too.
+
+Many reverse proxies, CDNs, ingress controllers, and HTTP servers default to
+4 KiB or 8 KiB per header (or 8 KiB for the entire header block). A request
+carrying both `Authorization: DPoP <ml-dsa-access-token>` and
+`DPoP: <ml-dsa-proof>` can reach roughly **9–24 KiB** in headers alone. Test the full
+network path (client, CDN, load balancer, reverse proxy, and Bandit/Cowboy
+header limits) before enabling Phase 3.
+
+In Attesto itself, `Attesto.DPoP.verify_proof/2` keeps its classical compact
+input ceiling at **16 KiB** and raises it to **32 KiB** only when
+`post_quantum: true` is passed.
 
 ## Authorization-server rotation
 
-Use four deploy phases. Each phase is independently reversible.
+Use four deploy phases. Phases 1–3 are independently reversible; Phase 4 ends
+zero-downtime rollback once the classical key leaves cached JWKS.
 
 1. **Publish:** keep the classical signer primary and add the ML-DSA public JWK
    to `Attesto.Keystore.Static`:
@@ -82,23 +143,35 @@ Use four deploy phases. Each phase is independently reversible.
    ```elixir
    config :attesto, Attesto.Keystore.Static,
      signing_pem: rsa_private_pem,
+     signing_alg: "PS256",
      verification_pems: [rsa_public_pem],
-     verification_jwks: [mldsa_public_jwk]
+     verification_jwks: [mldsa_public_jwk],
+     key_algs: %{Attesto.Key.kid(rsa_public_pem) => "PS256"}
    ```
 
+   OpenID Connect discovery (`id_token_signing_alg_values_supported`) derives
+   from the general keystore's actual signing key, so adding a verification-only
+   ML-DSA key does not advertise ML-DSA for ID tokens.
+
 2. **Verify:** enable `post_quantum_signatures: true` in `Attesto.Config` only
-   after every resource server in the lane accepts RFC 9964 and has refreshed
-   the overlapping JWKS.
+   after every resource server in the lane runs OTP 29 + OpenSSL 3.5+, accepts
+   RFC 9964, and has refreshed the overlapping JWKS.
+
 3. **Sign:** install `Attesto.Keystore.StaticAKP` as the dedicated access-token
-   keystore, while retaining the outgoing classical public PEM. Keep the
-   general `keystore` classical so ID tokens, JARM, logout tokens, and signed
-   introspection remain on algorithms their clients registered:
+   keystore while retaining the outgoing classical public PEM **and its
+   `key_algs` mapping** if the outgoing key signed `PS256` (or legacy `EdDSA`).
+   RSA PEMs infer `RS256` by default, so omitting `key_algs` causes in-flight
+   `PS256` access tokens to fail verification during overlap. Keep the general
+   `keystore` classical so ID tokens, `id_token_hint` / RP-initiated logout,
+   JARM, logout tokens, and signed UserInfo/introspection remain on algorithms
+   their clients registered:
 
    ```elixir
    config :attesto, Attesto.Keystore.StaticAKP,
      signing_jwk: mldsa_private_jwk,
      verification_jwks: [mldsa_public_jwk],
-     verification_pems: [rsa_public_pem]
+     verification_pems: [rsa_public_pem],
+     key_algs: %{Attesto.Key.kid(rsa_public_pem) => "PS256"}
 
    Attesto.Config.new(
      # existing issuer, audience, and principal kinds
@@ -108,18 +181,53 @@ Use four deploy phases. Each phase is independently reversible.
    )
    ```
 
-4. **Retire:** remove the classical verification key only after the maximum
-   token lifetime, clock-skew allowance, JWKS cache lifetime, and rollback
-   window have all elapsed.
+   `Attesto.Config.new/1` enforces a boot-time invariant: configuring an ML-DSA
+   `access_token_keystore` with `post_quantum_signatures: false` raises
+   `ArgumentError` (and dynamic signers that rotate to ML-DSA while disabled
+   fail closed at mint time with `{:error, :post_quantum_signatures_disabled}`).
+   If you roll back, switch `access_token_keystore` back to the classical
+   keystore (Phase 3 -> Phase 2) before disabling `post_quantum_signatures`.
+
+4. **Retire:** remove the outgoing classical key from
+   `Attesto.Keystore.StaticAKP` (`verification_pems: []` and its `key_algs`
+   entry) only after the maximum access-token lifetime, clock-skew allowance,
+   JWKS cache lifetime, and rollback window have all elapsed.
+
+   Understand the Phase-4 consequences before removing that key:
+   - **Remaining classical access tokens fail immediately:** any access token
+     still signed by the retired key will fail verification once removed from
+     `StaticAKP` (and once resource servers expire cached JWKS).
+   - **Instant rollback ends:** once downstream JWKS caches drop the retired
+     classical key, switching back to classical access-token signing requires
+     first re-publishing the classical key in `StaticAKP.verification_pems`
+     (with `key_algs` if `PS256`) and waiting a full JWKS cache TTL before
+     making it the signer again.
+   - **Keep the general `keystore` classical:** do **not** remove the classical
+     key from `config.keystore`. ID tokens, `Attesto.IDToken.verify_logout_hint/3`,
+     `Attesto.EndSession.parse/3` (which verifies even expired `id_token_hint`
+     tokens for RP-initiated logout), JARM, back-channel logout tokens, and
+     signed UserInfo/introspection all verify against `config.keystore`, not
+     `access_token_keystore`.
 
 At every phase, check `Attesto.Keystore.rotation_health/1`, published JWKS, and
 a real mint/verify transaction. `Attesto.JWKS.from_config/1` publishes both
 the general and access-token key inventories. The config flag does not widen
 FAPI client authentication or request-object algorithm policy.
 
-For host tests, `Attesto.Test.DPoP.generate_key("ML-DSA-65")` creates an AKP
-proof key, and the proof builder/verifier still require
-`post_quantum: true` explicitly.
+Verification inventories are fail-safe: any malformed, weak, oversized, or
+private JWK entry, callback failure, or empty inventory makes request-time
+verification fail with `:invalid_signature`; verification never calls the
+current signer, so an HSM/KMS signing outage does not take verification down.
+Direct `verification_keys/1` and JWKS publication additionally require the
+current signer to be present and raise when it is unavailable or omitted.
+Attesto never publishes or trusts only the surviving subset. Use
+`rotation_health/1` or `CryptoAudit.report/1` for the bounded diagnostic
+inventory; private JWK members remain deliberately rejected from
+`verification_jwks/0`.
+
+For host tests, `Attesto.Test.DPoP.generate_key("ML-DSA-65")` creates and
+returns an AKP proof key map (raising on failure), and both the proof builder
+and verifier still require `post_quantum: true` explicitly.
 
 ## Compliance lanes
 

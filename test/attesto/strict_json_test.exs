@@ -29,4 +29,15 @@ defmodule Attesto.StrictJSONTest do
     assert {:error, :invalid_json} = StrictJSON.decode(~s({"a":[1]}), max_depth: 1)
     assert {:error, :invalid_json} = StrictJSON.decode(~s({"a":1}), max_json_depth: 0)
   end
+
+  test "caps integer digit length and rejects overflowing float exponents" do
+    max_digits = String.duplicate("9", 310)
+    too_many_digits = String.duplicate("9", 311)
+
+    assert {:ok, %{"n" => _}} = StrictJSON.decode(~s({"n":#{max_digits}}))
+    assert {:ok, %{"n" => _}} = StrictJSON.decode(~s({"n":-#{max_digits}}))
+    assert {:error, :invalid_json} = StrictJSON.decode(~s({"n":#{too_many_digits}}))
+    assert {:error, :invalid_json} = StrictJSON.decode(~s({"n":-#{too_many_digits}}))
+    assert {:error, :invalid_json} = StrictJSON.decode(~s({"n":1e309}))
+  end
 end

@@ -96,6 +96,40 @@ defmodule Attesto.Plug.OAuthErrorTest do
       assert challenge =~ ~s(error="invalid_dpop_proof")
     end
 
+    test "DPoP challenges advertise the accepted proof algorithms" do
+      algs = ["ES256", "PS256", "ML-DSA-65"]
+
+      responses = [
+        OAuthError.missing_credentials(conn(:get, "/mcp"), :dpop, dpop_algs: algs),
+        OAuthError.unauthorized(conn(:get, "/mcp"), :dpop, "invalid_dpop_proof", dpop_algs: algs),
+        OAuthError.insufficient_user_authentication(
+          conn(:get, "/mcp"),
+          :dpop,
+          %{acr_values: "phr"},
+          dpop_algs: algs
+        ),
+        OAuthError.insufficient_scope(conn(:get, "/mcp"), ["documents.read"], :dpop, dpop_algs: algs)
+      ]
+
+      for response <- responses do
+        assert www_authenticate(response) =~ ~s(algs="ES256 PS256 ML-DSA-65")
+      end
+
+      bearer =
+        OAuthError.unauthorized(conn(:get, "/mcp"), :bearer, "invalid_token", dpop_algs: algs)
+
+      refute www_authenticate(bearer) =~ "algs="
+    end
+
+    test "a downstream DPoP challenge can use algorithms retained on the connection" do
+      conn =
+        conn(:get, "/mcp")
+        |> Plug.Conn.put_private(:attesto_dpop_algs, ["ES256", "PS256"])
+        |> OAuthError.insufficient_scope(["documents.read"], :dpop)
+
+      assert www_authenticate(conn) =~ ~s(algs="ES256 PS256")
+    end
+
     test ":description is echoed into the challenge and the JSON body" do
       conn =
         conn(:get, "https://api.example.com/x")

@@ -14,6 +14,9 @@ defmodule Attesto.StrictJSON do
   # ten. Bounding nesting keeps an unverified payload from turning a bounded
   # byte input into a disproportionate container tree.
   @default_max_json_depth 32
+  # Cap decoded integer digit count across all supported Elixir versions so
+  # multi-kilobyte numeric headers cannot trigger expensive bignum conversion.
+  @max_integer_digits 310
 
   @doc """
   Decode a JSON binary into a map, rejecting duplicate object member names and
@@ -41,6 +44,7 @@ defmodule Attesto.StrictJSON do
   def decode_value(bytes, opts) when is_binary(bytes) and is_list(opts) do
     with {:ok, max_depth} <- max_json_depth(opts) do
       decoders = [
+        integer: &json_integer/1,
         array_start: &json_container_start(:array, &1, max_depth),
         array_push: &json_array_push/2,
         array_finish: &json_array_finish/2,
@@ -108,5 +112,15 @@ defmodule Attesto.StrictJSON do
 
   defp json_object_finish({:attesto_json_container, _depth, :object, object}, old_acc) do
     {object, old_acc}
+  end
+
+  defp json_integer(digits) when is_binary(digits) do
+    magnitude = String.trim_leading(digits, "-")
+
+    if byte_size(magnitude) > @max_integer_digits do
+      throw(:integer_too_large)
+    end
+
+    String.to_integer(digits)
   end
 end

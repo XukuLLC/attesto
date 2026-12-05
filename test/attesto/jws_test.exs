@@ -269,7 +269,9 @@ defmodule Attesto.JWSTest do
           public_map(ec, %{"kid" => "enc-ec", "use" => "enc"}),
           public_map(ec, %{"kid" => "ecdh", "alg" => "ECDH-ES"}),
           public_map(rsa, %{"kid" => "wrap", "key_ops" => ["wrapKey", "encrypt"]}),
-          public_map(JOSE.JWK.generate_key({:okp, :X25519}), %{"kid" => "x25519"})
+          public_map(JOSE.JWK.generate_key({:okp, :X25519}), %{"kid" => "x25519"}),
+          %{"kty" => "AKP", "kid" => "pq", "pub" => "AAAA"},
+          %{"kty" => "AKP", "alg" => "ML-DSA-44", "kid" => "pq-short", "pub" => "AAAA"}
         ] do
       for keys <- [[other, valid], [valid, other]] do
         assert [{^kid, "ES256", %JOSE.JWK{}}] =
@@ -292,8 +294,7 @@ defmodule Attesto.JWSTest do
           Map.put(valid, "key_ops", "verify"),
           Map.put(valid, "alg", nil),
           Map.merge(private_ec, %{"kid" => "private-enc", "use" => "enc"}),
-          %{"kty" => "EC", "crv" => "P-256", "kid" => "no-coordinates"},
-          %{"kty" => "AKP", "kid" => "pq", "pub" => "AAAA"}
+          %{"kty" => "EC", "crv" => "P-256", "kid" => "no-coordinates"}
         ] do
       assert [] = JWS.verification_candidates([malformed, valid], accepted_algs: ["ES256"], malformed_key: :reject_set),
              "expected #{inspect(malformed)} to reject the set"

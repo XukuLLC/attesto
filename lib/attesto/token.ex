@@ -141,6 +141,7 @@ defmodule Attesto.Token do
           | :invalid_mtls_thumbprint
           | :conflicting_confirmation
           | :invalid_pairwise
+          | :post_quantum_signatures_disabled
 
   @type verify_opts :: [
           {:now, DateTime.t() | non_neg_integer()}
@@ -230,7 +231,9 @@ defmodule Attesto.Token do
          {:ok, audience} <- normalize_audience(config, opts),
          {:ok, auth_context} <- normalize_auth_context(opts),
          {:ok, confirmation} <- normalize_confirmation(opts),
-         {:ok, pairwise_claims} <- normalize_pairwise(principal, opts) do
+         {:ok, pairwise_claims} <- normalize_pairwise(principal, opts),
+         signing_context = JWS.current_signing_context(Config.access_token_keystore(config)),
+         :ok <- check_signing_policy(config, signing_context) do
       iat = NumericDate.now(opts)
       lifetime = NumericDate.bounded_lifetime(opts, :lifetime, config.default_lifetime_seconds)
       scope_string = Enum.join(scopes, " ")
@@ -260,7 +263,7 @@ defmodule Attesto.Token do
 
       {:ok,
        %{
-         access_token: sign(config, claims),
+         access_token: sign(config, claims, signing_context),
          expires_in: lifetime,
          scope: scope_string,
          token_type: token_type_for(confirmation)
@@ -629,9 +632,20 @@ defmodule Attesto.Token do
 
   # The shared signer emits the protected header verbatim, including the
   # deliberate no-typ case for refresh tokens.
-  defp sign(config, claims) do
-    JWS.sign_current(Config.access_token_keystore(config), claims, typ: access_token_header_typ(config, claims))
+  defp sign(config, claims, signing_context) do
+    JWS.sign_current(Config.access_token_keystore(config), claims,
+      typ: access_token_header_typ(config, claims),
+      signing_context: signing_context
+    )
   end
+
+  defp check_signing_policy(%Config{post_quantum_signatures: false}, %{alg: alg}) do
+    if SigningAlg.post_quantum_alg?(alg),
+      do: {:error, :post_quantum_signatures_disabled},
+      else: :ok
+  end
+
+  defp check_signing_policy(%Config{post_quantum_signatures: true}, _signing_context), do: :ok
 
   # RFC 9068 §2.1: an OAuth JWT access token SHOULD carry the JOSE header
   # `typ: "at+jwt"`, distinguishing it (by media type) from an ID token or
@@ -677,20 +691,27 @@ defmodule Attesto.Token do
   # which is safe - they are all ours.
   @doc false
   def verify_against_trusted(config, jwt, header) do
-    trusted =
-      config
-      |> Config.access_token_keystore()
-      |> Attesto.Keystore.verification_keys()
-      |> Enum.map(fn %{kid: kid, alg: alg, jwk: jwk} -> {kid, alg, jwk} end)
+    verify_against_keystore(config, Config.access_token_keystore(config), jwt, header)
+  end
 
-    JWS.verify_trusted(jwt, header, trusted,
-      candidate_builder: fn candidate -> candidate end,
-      accepted_algs: trusted_algorithms(config, trusted),
-      post_quantum: config.post_quantum_signatures,
-      terminal_error: :invalid_signature,
-      malformed_result: :halt,
-      malformed_error: :invalid_token
-    )
+  @doc false
+  def verify_against_keystore(config, keystore, jwt, header) do
+    case Attesto.Keystore.verification_keys_for_verification(keystore) do
+      {:ok, verification_keys} ->
+        trusted = Enum.map(verification_keys, fn %{kid: kid, alg: alg, jwk: jwk} -> {kid, alg, jwk} end)
+
+        JWS.verify_trusted(jwt, header, trusted,
+          candidate_builder: fn candidate -> candidate end,
+          accepted_algs: trusted_algorithms(config, trusted),
+          post_quantum: config.post_quantum_signatures,
+          terminal_error: :invalid_signature,
+          malformed_result: :halt,
+          malformed_error: :invalid_token
+        )
+
+      {:error, _reason, _invalid_count} ->
+        {:error, :invalid_signature}
+    end
   end
 
   defp trusted_algorithms(config, trusted) do

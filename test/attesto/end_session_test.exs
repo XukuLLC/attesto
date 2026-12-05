@@ -140,6 +140,27 @@ defmodule Attesto.EndSessionTest do
       assert {:ok, request} = EndSession.parse(config, %{"id_token_hint" => hint, "client_id" => @client_id})
       assert request.client_id == @client_id
     end
+
+    test "verifies id_token_hint against config.keystore when access_token_keystore is separate" do
+      general_pem = Factory.rsa_pem()
+      access_pem = Factory.ec_pem()
+      Application.put_env(:attesto, Factory.ForeignKeystore, signing_pem: access_pem)
+      on_exit(fn -> Application.delete_env(:attesto, Factory.ForeignKeystore) end)
+
+      split_config = Factory.config(general_pem, access_token_keystore: Factory.ForeignKeystore)
+      {:ok, split_hint} = IDToken.mint(split_config, @subject, @client_id, sid: @sid)
+
+      assert {:ok, request} = EndSession.parse(split_config, %{"id_token_hint" => split_hint})
+      assert request.id_token_hint == :verified
+      assert request.client_id == @client_id
+      assert request.subject == @subject
+      assert request.sid == @sid
+
+      # A hint signed by the separate access_token_keystore is rejected.
+      access_only_config = %{split_config | keystore: Factory.ForeignKeystore}
+      {:ok, wrong_hint} = IDToken.mint(access_only_config, @subject, @client_id, sid: @sid)
+      assert {:error, :invalid_id_token_hint} = EndSession.parse(split_config, %{"id_token_hint" => wrong_hint})
+    end
   end
 
   describe "parse/2 without id_token_hint" do

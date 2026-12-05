@@ -84,6 +84,12 @@ defmodule Attesto.DiscoveryTest do
       assert meta["dpop_signing_alg_values_supported"] == DPoP.allowed_algs()
     end
 
+    test "advertises the runtime-supported post-quantum DPoP set only when enabled" do
+      meta = Discovery.metadata(config(post_quantum_signatures: true))
+
+      assert meta["dpop_signing_alg_values_supported"] == DPoP.allowed_algs(post_quantum: true)
+    end
+
     test "defaults grant_types_supported to client_credentials" do
       assert Discovery.metadata(config())["grant_types_supported"] == ["client_credentials"]
     end

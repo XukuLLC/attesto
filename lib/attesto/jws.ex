@@ -622,10 +622,30 @@ defmodule Attesto.JWS do
       raise ArgumentError, "RSA verification key parameters are out of safe bounds"
     end
 
-    if other_purpose_key?(jwk_map), do: :skip, else: signature_key_candidate!(jwk_map, opts)
+    if other_purpose_key?(jwk_map) or unusable_akp_key?(jwk_map),
+      do: :skip,
+      else: signature_key_candidate!(jwk_map, opts)
   end
 
   defp map_candidate!(_jwk_map, _opts), do: raise(ArgumentError, "verification candidate must be a JWK map")
+
+  # RFC 7517 §5 / RFC 9964: in an untrusted JWKS, an unusable or malformed
+  # public AKP entry (missing/unknown alg, bad pub length or encoding, or
+  # invalid usage metadata) is ignored like other unusable keys so it cannot
+  # discard valid candidates in the same set. Private material and JWK Sets
+  # disguised as an AKP key remain subject to the `:malformed_key` policy.
+  defp unusable_akp_key?(%{"kty" => "AKP"} = jwk_map) do
+    Key.single_jwk_map?(jwk_map) and not Key.private_members?(jwk_map) and
+      not valid_public_akp?(jwk_map)
+  end
+
+  defp unusable_akp_key?(_jwk_map), do: false
+
+  defp valid_public_akp?(%{"alg" => alg} = jwk_map) when is_binary(alg) do
+    MLDSA.algorithm?(alg) and match?({:ok, _jwk}, Key.verification_jwk(jwk_map, alg: alg))
+  end
+
+  defp valid_public_akp?(_jwk_map), do: false
 
   defp signature_key_candidate!(jwk_map, opts) do
     {alg_source, alg} = candidate_alg(jwk_map, opts)

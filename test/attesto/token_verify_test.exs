@@ -4,6 +4,7 @@ defmodule Attesto.TokenVerifyTest do
   # :attesto app env, so these tests run serially.
   use ExUnit.Case, async: false
 
+  alias Attesto.{Config, Key, Keystore}
   alias Attesto.Keystore.Static
   alias Attesto.Test.Factory
   alias Attesto.Test.JWT
@@ -15,6 +16,39 @@ defmodule Attesto.TokenVerifyTest do
 
   @valid_jkt "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"
   @valid_x5t "6HaiSqyZAX9r-v9TpDb-B5z-k6tS0_yfWo10dgy0PbM"
+
+  defmodule UnavailableSignerKeystore do
+    @moduledoc false
+    @behaviour Attesto.Keystore
+    @behaviour Attesto.Signer
+
+    def install(pem, signing_jwk) do
+      Process.put({__MODULE__, :pem}, pem)
+      Process.put({__MODULE__, :signing_jwk}, signing_jwk)
+      Process.put({__MODULE__, :signing_jwk_calls}, 0)
+      Process.put({__MODULE__, :unavailable?}, false)
+    end
+
+    def unavailable!, do: Process.put({__MODULE__, :unavailable?}, true)
+    def signing_jwk_calls, do: Process.get({__MODULE__, :signing_jwk_calls}, 0)
+
+    @impl true
+    def signing_jwk do
+      Process.put({__MODULE__, :signing_jwk_calls}, signing_jwk_calls() + 1)
+
+      if Process.get({__MODULE__, :unavailable?}) do
+        raise "signer backend unavailable"
+      else
+        Process.get({__MODULE__, :signing_jwk})
+      end
+    end
+
+    @impl true
+    def verification_pems, do: [Process.get({__MODULE__, :pem})]
+
+    @impl true
+    def sign(_input, _alg), do: {:error, :unavailable}
+  end
 
   setup do
     pem = Factory.rsa_pem()
@@ -111,6 +145,32 @@ defmodule Attesto.TokenVerifyTest do
       assert claims["principal_kind"] == "user"
       assert claims["sub"] == "usr_abc"
       assert claims["act"] == "ac_7"
+    end
+
+    test "verification never consults an unavailable external signer", %{config: mint_config, pem: pem} do
+      jwt = mint_client!(mint_config)
+      UnavailableSignerKeystore.install(pem, pem |> Key.jwk() |> Key.public_map())
+
+      verify_config =
+        Config.new(
+          issuer: mint_config.issuer,
+          audience: mint_config.audience,
+          keystore: UnavailableSignerKeystore,
+          post_quantum_signatures: true,
+          principal_kinds: mint_config.principal_kinds
+        )
+
+      assert UnavailableSignerKeystore.signing_jwk_calls() == 0
+      UnavailableSignerKeystore.unavailable!()
+
+      assert {:ok, %{"sub" => "oc_abc123"}} = Token.verify(verify_config, jwt)
+      assert UnavailableSignerKeystore.signing_jwk_calls() == 0
+
+      assert_raise ArgumentError, ~r/signing_key_unavailable/, fn ->
+        Keystore.verification_keys(UnavailableSignerKeystore)
+      end
+
+      assert UnavailableSignerKeystore.signing_jwk_calls() == 1
     end
 
     test "honors :now as a unix integer and a DateTime", %{config: config} do
@@ -787,7 +847,7 @@ defmodule Attesto.TokenVerifyTest do
       assert claims_b["sub"] == "oc_b"
     end
 
-    test "a malformed PEM candidate retains the keystore failure behavior" do
+    test "a malformed PEM candidate fails verification instead of trusting a subset" do
       pem = Factory.rsa_pem()
       keystore = RotationKeystore
       keystore.install(pem, [pem, "not a pem"])
@@ -796,7 +856,7 @@ defmodule Attesto.TokenVerifyTest do
       assert {:ok, %{access_token: jwt}} =
                Token.mint(config, %{kind: "client", sub: "oc_bad_key", scopes: [], claims: %{"client_id" => "x"}})
 
-      assert_raise ArgumentError, fn -> Token.verify(config, jwt) end
+      assert {:error, :invalid_signature} = Token.verify(config, jwt)
     end
   end
 

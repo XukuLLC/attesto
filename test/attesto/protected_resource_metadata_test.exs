@@ -3,9 +3,11 @@ defmodule Attesto.ProtectedResourceMetadataTest do
   use ExUnit.Case, async: true
 
   alias Attesto.Config
+  alias Attesto.DPoP
   alias Attesto.Keystore.Static
   alias Attesto.PrincipalKind
   alias Attesto.ProtectedResourceMetadata, as: PRM
+  alias Attesto.ResourceMetadata
 
   # A Config whose keystore is never called (the renderer reads only the
   # audience), so no app env is needed.
@@ -94,6 +96,47 @@ defmodule Attesto.ProtectedResourceMetadataTest do
   end
 
   describe "metadata/2 host-supplied §2 fields" do
+    test "derived DPoP algorithms match the plug's post-quantum verifier policy" do
+      auth = [config: config(post_quantum_signatures: true), dpop_replay_unprotected_acknowledged?: true]
+
+      meta =
+        ResourceMetadata.protected_resource(
+          resource: "https://api.example.com/",
+          authorization_servers: ["https://auth.example.com/"],
+          authenticate: auth
+        )
+
+      assert meta["dpop_signing_alg_values_supported"] == DPoP.allowed_algs(post_quantum: true)
+    end
+
+    test "derives classical DPoP algorithms without requiring a verifier config" do
+      meta =
+        ResourceMetadata.protected_resource(
+          resource: "https://api.example.com/",
+          authorization_servers: ["https://auth.example.com/"],
+          authenticate: [replay_check: fn _key, _ttl -> :ok end]
+        )
+
+      assert meta["dpop_signing_alg_values_supported"] == DPoP.allowed_algs()
+    end
+
+    test "derives DPoP-only presentation metadata from authentication policy" do
+      meta =
+        ResourceMetadata.protected_resource(
+          resource: "https://api.example.com/",
+          authorization_servers: ["https://auth.example.com/"],
+          bearer_methods_supported: ["header"],
+          authenticate: [
+            replay_check: fn _key, _ttl -> :ok end,
+            dpop_bound_access_tokens_required: true
+          ]
+        )
+
+      assert meta["dpop_bound_access_tokens_required"] == true
+      assert meta["bearer_methods_supported"] == []
+      assert meta["dpop_signing_alg_values_supported"] == DPoP.allowed_algs()
+    end
+
     test "includes only the fields that are provided" do
       meta =
         PRM.metadata(config(),

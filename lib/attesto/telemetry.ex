@@ -54,6 +54,17 @@ defmodule Attesto.Telemetry do
   `:outcome` (`:ok` or `:error`). No path, query, headers or hostname is emitted.
   Address values are unbounded; do not use them as metric labels.
 
+  ### `[:attesto, :keystore, :verification_keys_failed]`
+
+  A configured verification inventory could not be used safely. Attesto emits
+  this operational event before request-time verification fails closed or a
+  direct/JWKS inventory read raises. Measurements add `:invalid_count`, the
+  number of rejected entries (the diagnostic list itself remains capped).
+  Metadata is bounded to `:keystore` and `:reason`; reasons are
+  `:invalid_verification_key`, `:empty_verification_set`,
+  `:signing_key_unavailable`, or `:signing_key_not_published`. No key bytes,
+  callback exception, or callback return value is emitted.
+
   ### `[:attesto, :refresh_token, :reuse_detected]`
 
   A refresh token was presented by the client it was issued to after it had
@@ -225,6 +236,7 @@ defmodule Attesto.Telemetry do
           [:attesto, :refresh_token, :client_mismatch],
           [:attesto, :refresh_token, :rotation_state_failed],
           [:attesto, :introspection, :refresh_store_failed],
+          [:attesto, :keystore, :verification_keys_failed],
           [:attesto, :dpop, :replay_detected],
           [:attesto, :token, :sender_constraint_mismatch]
         ],
@@ -243,6 +255,7 @@ defmodule Attesto.Telemetry do
   @refresh_token_client_mismatch [:attesto, :refresh_token, :client_mismatch]
   @refresh_token_rotation_state_failure [:attesto, :refresh_token, :rotation_state_failed]
   @introspection_refresh_store_failure [:attesto, :introspection, :refresh_store_failed]
+  @keystore_verification_keys_failure [:attesto, :keystore, :verification_keys_failed]
   @dpop_replay [:attesto, :dpop, :replay_detected]
   @sender_constraint_mismatch [:attesto, :token, :sender_constraint_mismatch]
   @max_client_id_bytes 256
@@ -256,6 +269,7 @@ defmodule Attesto.Telemetry do
       @refresh_token_client_mismatch,
       @refresh_token_rotation_state_failure,
       @introspection_refresh_store_failure,
+      @keystore_verification_keys_failure,
       @dpop_replay,
       @sender_constraint_mismatch
     ]
@@ -312,6 +326,30 @@ defmodule Attesto.Telemetry do
   def introspection_refresh_store_failed(reason)
       when reason in [:store_contract_violation, :store_raised, :store_threw, :store_exited] do
     emit(@introspection_refresh_store_failure, %{operation: :get, reason: reason})
+  end
+
+  @doc false
+  @spec keystore_verification_keys_failed(
+          module(),
+          :invalid_verification_key
+          | :empty_verification_set
+          | :signing_key_unavailable
+          | :signing_key_not_published,
+          non_neg_integer()
+        ) :: :ok
+  def keystore_verification_keys_failed(keystore, reason, invalid_count)
+      when is_atom(keystore) and
+             reason in [
+               :invalid_verification_key,
+               :empty_verification_set,
+               :signing_key_unavailable,
+               :signing_key_not_published
+             ] and is_integer(invalid_count) and invalid_count >= 0 do
+    :telemetry.execute(
+      @keystore_verification_keys_failure,
+      %{system_time: System.system_time(), invalid_count: invalid_count},
+      %{keystore: keystore, reason: reason}
+    )
   end
 
   @doc false

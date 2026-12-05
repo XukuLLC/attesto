@@ -41,6 +41,7 @@ defmodule Attesto.TelemetryTest do
                [:attesto, :refresh_token, :client_mismatch],
                [:attesto, :refresh_token, :rotation_state_failed],
                [:attesto, :introspection, :refresh_store_failed],
+               [:attesto, :keystore, :verification_keys_failed],
                [:attesto, :dpop, :replay_detected],
                [:attesto, :token, :sender_constraint_mismatch]
              ]

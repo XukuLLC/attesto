@@ -144,6 +144,31 @@ defmodule Attesto.Plug.AuthenticateTest do
       end
     end
 
+    test "a DPoP-only resource pre-auth refusal preserves the DPoP challenge and algorithm list" do
+      parent = self()
+
+      opts =
+        ResourceAuthenticate.init(
+          config: :remote,
+          resource_audience: @uri,
+          allow_dynamic_origin: true,
+          allowed_hosts: ["allowed.example"],
+          dpop_bound_access_tokens_required: true,
+          dpop_replay_unprotected_acknowledged?: true,
+          www_authenticate: fn conn, challenge ->
+            send(parent, {:challenge, challenge})
+            Plug.Conn.put_resp_header(conn, "www-authenticate", challenge)
+          end
+        )
+
+      response = ResourceAuthenticate.call(request([]), opts)
+
+      assert_receive {:challenge, challenge}
+      assert String.starts_with?(challenge, "DPoP ")
+      assert challenge =~ ~s(algs="#{Enum.join(DPoP.allowed_algs(), " ")}")
+      assert response.status == 401
+    end
+
     test "invalid static challenge scopes raise at initialization" do
       for scopes <- [[""], ["a b"], ["a\r\nb"], [~s(a"b)], ["a\\b"], ["café"], [123], ["a" | "b"]] do
         assert_raise ArgumentError, ~r/:challenge_scopes/, fn ->
@@ -749,7 +774,7 @@ defmodule Attesto.Plug.AuthenticateTest do
   end
 
   describe "DPoP-bound access token" do
-    test "a matching proof + DPoP token authenticates", %{config: config} do
+    test "DPoP-only mode accepts a matching proof and DPoP-bound token", %{config: config} do
       jwk = JOSE.JWK.generate_key({:ec, "P-256"})
       jkt = JOSE.JWK.thumbprint(jwk)
 
@@ -764,13 +789,62 @@ defmodule Attesto.Plug.AuthenticateTest do
           Authenticate.init(
             config: config,
             origin: "https://api.example.com",
-            replay_check: fn _jti, _ttl -> :ok end
+            replay_check: fn _jti, _ttl -> :ok end,
+            dpop_bound_access_tokens_required: true
           )
         )
 
       refute conn.halted
       assert conn.assigns.attesto_claims["sub"] == "oc_abc123"
       assert conn.assigns.attesto_claims["cnf"]["jkt"] == jkt
+      assert "ES256" in conn.private.attesto_dpop_algs
+    end
+
+    test "DPoP-only mode rejects a valid Bearer token before verification", %{config: config} do
+      {:ok, %{access_token: token}} = Token.mint(config, client_principal())
+
+      conn =
+        [{"authorization", "Bearer " <> token}]
+        |> request()
+        |> Authenticate.call(
+          Authenticate.init(
+            config: config,
+            origin: "https://api.example.com",
+            replay_check: fn _jti, _ttl -> :ok end,
+            dpop_bound_access_tokens_required: true
+          )
+        )
+
+      assert conn.status == 401
+      assert conn.halted
+      assert JSON.decode!(conn.resp_body)["error_description"] == "dpop_proof_required"
+      [challenge] = Plug.Conn.get_resp_header(conn, "www-authenticate")
+      assert String.starts_with?(challenge, "DPoP ")
+      assert challenge =~ ~s(algs=")
+      assert challenge =~ "ES256"
+      refute challenge =~ "ML-DSA-65"
+    end
+
+    test "DPoP-only mode gives an algorithm-bearing DPoP challenge when credentials are absent",
+         %{config: config} do
+      conn =
+        request([])
+        |> Authenticate.call(
+          Authenticate.init(
+            config: config,
+            origin: "https://api.example.com",
+            replay_check: fn _jti, _ttl -> :ok end,
+            dpop_bound_access_tokens_required: true,
+            missing_credentials_challenge: :bare_bearer
+          )
+        )
+
+      assert conn.status == 401
+      assert conn.halted
+      assert JSON.decode!(conn.resp_body) == %{}
+      [challenge] = Plug.Conn.get_resp_header(conn, "www-authenticate")
+      assert String.starts_with?(challenge, "DPoP ")
+      assert challenge =~ ~s(algs=")
     end
 
     test "accepts_dpop?/1 is true only with a replay check or the acknowledgement" do
@@ -1181,6 +1255,26 @@ defmodule Attesto.Plug.AuthenticateTest do
   end
 
   describe "init/1 option validation" do
+    test ":dpop_bound_access_tokens_required is boolean and requires enabled DPoP", %{config: config} do
+      assert_raise ArgumentError, ~r/must be a boolean/, fn ->
+        Authenticate.init(config: config, dpop_bound_access_tokens_required: :yes)
+      end
+
+      assert_raise ArgumentError, ~r/requires :replay_check/, fn ->
+        Authenticate.init(config: config, dpop_bound_access_tokens_required: true)
+      end
+
+      opts =
+        Authenticate.init(
+          config: config,
+          origin: "https://api.example.com",
+          replay_check: fn _jti, _ttl -> :ok end,
+          dpop_bound_access_tokens_required: true
+        )
+
+      assert opts[:dpop_bound_access_tokens_required] == true
+    end
+
     test "a :nonce_check without a :nonce_issue raises at init", %{config: config} do
       # A use_dpop_nonce challenge is useless without a DPoP-Nonce header to
       # echo; fail at boot rather than emit a dead-end 401 at request time.

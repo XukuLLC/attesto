@@ -152,7 +152,7 @@ boundary, use the lower-level
 ```elixir
 def deps do
   [
-    {:attesto, "~> 2.36"}
+    {:attesto, "~> 2.37"}
   ]
 end
 ```
@@ -548,6 +548,7 @@ plug Attesto.Plug.Authenticate,
   config: &MyApp.Attesto.config/0,
   origin: "https://api.example",
   replay_check: &MyApp.DPoPReplay.check_and_record/2,
+  dpop_bound_access_tokens_required: true,
   cert_der: &MyApp.TLS.client_cert_der/1
 
 plug Attesto.Plug.RequireScopes, ["documents.read"]
@@ -559,6 +560,12 @@ returns a certificate), and assigns the verified claims. `:origin` is the
 origin clients address this resource server by; a DPoP proof must name it.
 Without `:origin` (or an `:htu` callback) the origin is taken from the
 request's `Host` header.
+Set `dpop_bound_access_tokens_required: true` for a DPoP-only resource. It
+requires replay protection (or the explicit single-node acknowledgement),
+rejects Bearer presentation before token verification, and returns a `DPoP`
+challenge carrying the verifier's actual `algs` list. Advertise the same policy
+as `dpop_bound_access_tokens_required: true` in RFC 9728 protected-resource
+metadata.
 `Attesto.Plug.OAuthError` renders the RFC 6750 / RFC 9449 responses
 (`WWW-Authenticate`, `DPoP-Nonce`, `invalid_token`, `invalid_dpop_proof`,
 `insufficient_scope`, `use_dpop_nonce`). `Plug` is an optional dependency:
@@ -581,6 +588,7 @@ or a SIEM without wrapping every call site:
 | `[:attesto, :refresh_token, :client_mismatch]` | a refresh token is presented without its bound client or by another client — the rotation is refused before expiry, the family lock and reuse detection, and nothing is revoked; `metadata.consumed` says whether the token had already been rotated, which is the case a host may choose to treat as a leak |
 | `[:attesto, :refresh_token, :rotation_state_failed]` | refresh rotation could not commit, recover, or read trustworthy state — the rotation is denied; `metadata.revocation` says whether containment succeeded, failed, was already completed atomically, or was unnecessary because nothing changed. This is an operational fault, **not** an allegation of reuse |
 | `[:attesto, :introspection, :refresh_store_failed]` | refresh-token introspection cannot read its store reliably; the response stays indistinguishable from an inactive token while this operational signal is emitted |
+| `[:attesto, :keystore, :verification_keys_failed]` | a verification callback or inventory is unusable; request verification fails closed and direct/JWKS reads raise rather than using a partial set |
 | `[:attesto, :dpop, :replay_detected]` | a DPoP proof carries a `jti` the replay store already recorded |
 | `[:attesto, :token, :sender_constraint_mismatch]` | a DPoP- or mTLS-bound token is presented with the wrong proof of possession |
 
@@ -711,7 +719,7 @@ their connected-peer guard and its `:multi_node_acknowledged?` option.
 
 ## Status
 
-A stable `2.x` release. Public functions and behaviour contracts remain compatible within 2.x where security permits. Security and correctness fixes may tighten validation or derived defaults in a minor release; the CHANGELOG identifies required migrations and behavior changes. Pin an exact minor when unchanged behavior is required. Implemented and tested: token issue/verify, DPoP, RFC 8705 mTLS client authentication and certificate-bound tokens, extractable and non-extractable signing, rotation health, scope, keystore, PKCE validation, JWKS publication, OIDC discovery, the authorization-code grant (single-use, optionally DPoP-bound), refresh-token rotation with reuse detection, token revocation (RFC 7009, refresh-token family), Pushed Authorization Request primitives (RFC 9126), Resource Indicators (RFC 8707), signed request-object policy (JAR) and JARM response signing, token introspection and signed introspection response JWTs, Step-Up Authentication challenges (RFC 9470), the JWT-assertion (`jwt-bearer`) grant, the Device Authorization Grant (RFC 8628), Client-Initiated Backchannel Authentication (CIBA; poll/ping, signed requests per FAPI-CIBA), the RP-Initiated / Back-Channel / Front-Channel Logout and Session Management primitives, RFC 9728 protected-resource metadata, Client ID Metadata Document (CIMD) verification, and `:telemetry` events for security-relevant refusals. The stateful grants run against documented storage behaviours with ETS reference implementations included; a production host either takes the Ecto implementations from `attesto_phoenix` or writes its own atomic adapters. Cross-language parity tests check Attesto-issued artifacts against a reference implementation in another language. Pin to `~> 2.36`.
+A stable `2.x` release. Public functions and behaviour contracts remain compatible within 2.x where security permits. Security and correctness fixes may tighten validation or derived defaults in a minor release; the CHANGELOG identifies required migrations and behavior changes. Pin an exact minor when unchanged behavior is required. Implemented and tested: token issue/verify, DPoP, RFC 8705 mTLS client authentication and certificate-bound tokens, extractable and non-extractable signing, rotation health, scope, keystore, PKCE validation, JWKS publication, OIDC discovery, the authorization-code grant (single-use, optionally DPoP-bound), refresh-token rotation with reuse detection, token revocation (RFC 7009, refresh-token family), Pushed Authorization Request primitives (RFC 9126), Resource Indicators (RFC 8707), signed request-object policy (JAR) and JARM response signing, token introspection and signed introspection response JWTs, Step-Up Authentication challenges (RFC 9470), the JWT-assertion (`jwt-bearer`) grant, the Device Authorization Grant (RFC 8628), Client-Initiated Backchannel Authentication (CIBA; poll/ping, signed requests per FAPI-CIBA), the RP-Initiated / Back-Channel / Front-Channel Logout and Session Management primitives, RFC 9728 protected-resource metadata, Client ID Metadata Document (CIMD) verification, and `:telemetry` events for security-relevant refusals. The stateful grants run against documented storage behaviours with ETS reference implementations included; a production host either takes the Ecto implementations from `attesto_phoenix` or writes its own atomic adapters. Cross-language parity tests check Attesto-issued artifacts against a reference implementation in another language. Pin to `~> 2.37`.
 
 ## Authentication freshness and logout hints
 

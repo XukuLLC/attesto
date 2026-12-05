@@ -240,14 +240,53 @@ defmodule Attesto.Test.DPoP do
 
   # Preserve the protected header verbatim and embed only the public key.
   # PSS signing pins the JWA salt/MGF1 instead of backend-specific defaults.
+  # Unlike `proof/4` (which delegates to the strict production builder), this
+  # helper serves `invalid_proof/5` so negative tests can build RS384/RS512
+  # proofs and proofs carrying disallowed JWK `use`/`key_ops` metadata without
+  # weakening production validation.
   defp sign(jwk, payload, opts) do
-    alg = Keyword.get(opts, :alg, SigningAlg.infer(jwk))
-    alg = validate_dpop_alg!(alg, jwk, opts)
-    header = %{"typ" => @proof_typ, "alg" => alg, "jwk" => public_jwk(jwk)}
-    Attesto.JWS.sign_compact_jwk(jwk, header, payload)
+    signing_jwk = normalize_signing_jwk(jwk)
+    alg = Keyword.get(opts, :alg, SigningAlg.infer(signing_jwk))
+    alg = validate_dpop_alg!(alg, signing_jwk, opts)
+    header = %{"typ" => @proof_typ, "alg" => alg, "jwk" => fixture_public_jwk(signing_jwk)}
+    sign_fixture(signing_jwk, header, payload, alg)
   end
 
+  defp normalize_signing_jwk(%JOSE.JWK{} = jwk), do: jwk
+  defp normalize_signing_jwk(%{"kty" => "AKP"} = jwk), do: jwk
+  defp normalize_signing_jwk(jwk) when is_map(jwk), do: JOSE.JWK.from_map(jwk)
+
   defp public_jwk(jwk), do: Attesto.Key.public_map(jwk)
+
+  defp fixture_public_jwk(%JOSE.JWK{} = jwk) do
+    {_modules, map} = jwk |> JOSE.JWK.to_public() |> JOSE.JWK.to_map()
+    map
+  end
+
+  defp fixture_public_jwk(%{"kty" => "AKP"} = jwk) do
+    Map.delete(jwk, "priv")
+  end
+
+  defp sign_fixture(%JOSE.JWK{} = jwk, header, payload, alg) when alg in ["PS256", "PS384", "PS512"] do
+    Attesto.JWS.sign_compact_jwk(strip_usage_metadata(jwk), header, payload)
+  end
+
+  defp sign_fixture(%{"kty" => "AKP"} = jwk, header, payload, _alg) do
+    Attesto.JWS.sign_compact_jwk(strip_usage_metadata(jwk), header, payload)
+  end
+
+  defp sign_fixture(%JOSE.JWK{} = jwk, header, payload, _alg) do
+    signed = JOSE.JWS.sign(strip_usage_metadata(jwk), JSON.encode!(payload), header)
+    {_protected, compact} = JOSE.JWS.compact(signed)
+    compact
+  end
+
+  defp strip_usage_metadata(%JOSE.JWK{} = jwk) do
+    {_modules, fields} = JOSE.JWK.to_map(jwk)
+    fields |> Map.drop(["use", "key_ops"]) |> JOSE.JWK.from_map()
+  end
+
+  defp strip_usage_metadata(%{} = jwk), do: Map.drop(jwk, ["use", "key_ops"])
 
   defp validate_dpop_alg!(alg, jwk, opts) when is_binary(alg) do
     if alg not in DPoP.allowed_algs(opts) do

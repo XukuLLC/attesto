@@ -15,6 +15,8 @@ permissions:
 jobs:
   build:
     name: Build & Test (Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }})
+    # ubuntu-latest is Ubuntu 26.04 and provides OpenSSL 3.5+; the positive
+    # ML-DSA lane below deliberately fails if that capability regresses.
     runs-on: ubuntu-latest
 
     strategy:
@@ -28,7 +30,7 @@ jobs:
           - elixir: "1.19.4"
             otp: "28.5.0.8"
           - elixir: "1.20.1"
-            otp: "29.1.2"
+            otp: "29.1.3"
             lint: true
 
     env:
@@ -43,6 +45,13 @@ jobs:
         with:
           elixir-version: ${{ matrix.elixir }}
           otp-version: ${{ matrix.otp }}
+
+      - name: Set up Go for ML-DSA interoperability
+        if: ${{ matrix.otp == '29.1.3' }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
 
       # The cross-language parity tests (@moduletag :parity) drive a real
       # reference Python stack (joserfc + cryptography) IN-PROCESS through
@@ -115,6 +124,21 @@ jobs:
           ATTESTO_TEST_PRIME_DPOP_ALGS: "1"
         run: mix test test/attesto/dpop_test.exs
 
+      - name: Require ML-DSA capability and run positive paths
+        if: ${{ matrix.otp == '29.1.3' }}
+        env:
+          ATTESTO_REQUIRE_MLDSA: "1"
+        run: >-
+          mix test
+          test/attesto/ml_dsa_test.exs
+          test/attesto/mldsa_keystore_test.exs
+          test/attesto/mldsa_dpop_wire_size_test.exs
+          test/attesto/mldsa_expanded_key_tamper_test.exs
+          test/attesto/mldsa_interop_test.exs
+          test/attesto/x509_mldsa_test.exs
+          test/attesto/x509_mldsa_fixture_provenance_test.exs
+          test/mix/tasks/attesto_mldsa_generate_test.exs
+
       - name: Run differential fuzzing smoke pass
         if: ${{ matrix.lint }}
         env:
@@ -172,7 +196,7 @@ jobs:
         uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: "1.20.1"
-          otp-version: "29.1.2"
+          otp-version: "29.1.3"
 
       - name: Compile attesto with no optional deps present
         working-directory: .github/no-optional-deps
@@ -208,7 +232,7 @@ jobs:
         uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: "1.20.1"
-          otp-version: "29.1.2"
+          otp-version: "29.1.3"
 
       - name: Set up Python 3.14 (in-process parity stack)
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0

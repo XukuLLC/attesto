@@ -23,6 +23,7 @@ defmodule Attesto.SigningAlg do
           | {:xof, :shake256, pos_integer(), pos_integer()}
 
   @allowed ~w(RS256 PS256 ES256 ES384 ES512 EdDSA Ed25519 Ed448)
+  @compatible_classical_algs @allowed ++ ~w(RS384 RS512 PS384 PS512)
   @post_quantum_algs ~w(ML-DSA-44 ML-DSA-65 ML-DSA-87)
   @verification_algs @allowed ++ @post_quantum_algs ++ ~w(RS384 RS512 PS384 PS512 HS256 HS384 HS512 ES256K)
 
@@ -148,6 +149,10 @@ defmodule Attesto.SigningAlg do
     do_for_jwk(keystore, jwk, opts)
   end
 
+  def for_jwk(keystore, %{"kty" => _kty} = jwk, opts) when is_atom(keystore) and is_list(opts) do
+    do_for_jwk(keystore, jwk, opts)
+  end
+
   defp do_for_jwk(keystore, jwk, opts) do
     {:ok, kid} = Thumbprint.of_jwk(jwk)
 
@@ -184,7 +189,9 @@ defmodule Attesto.SigningAlg do
   @doc """
   Return every Attesto signing algorithm compatible with a parsed public key.
 
-  The result follows `allowed/0` order. RSA keys support RS256 and PS256;
+  The result begins in `allowed/0` order. RSA keys additionally expose the
+  RS384/RS512 and PS384/PS512 families accepted by Attesto's explicit DPoP and
+  verification policies;
   Edwards keys include both the legacy EdDSA name and their explicit RFC 9864
   algorithm name. Unsupported key types or curves return an empty list. Pass
   `post_quantum: true` to include the compatible RFC 9964 ML-DSA algorithm for
@@ -193,7 +200,12 @@ defmodule Attesto.SigningAlg do
   @spec compatible_algs(JOSE.JWK.t() | map(), keyword()) :: [alg()]
   def compatible_algs(jwk, opts \\ []) when (is_struct(jwk, JOSE.JWK) or is_map(jwk)) and is_list(opts) do
     fields = public_fields(jwk)
-    algorithms = if Keyword.get(opts, :post_quantum, false) == true, do: @allowed ++ @post_quantum_algs, else: @allowed
+
+    algorithms =
+      if Keyword.get(opts, :post_quantum, false) == true,
+        do: @compatible_classical_algs ++ @post_quantum_algs,
+        else: @compatible_classical_algs
+
     Enum.filter(algorithms, &compatible?(&1, fields))
   rescue
     _error -> []
@@ -471,6 +483,7 @@ defmodule Attesto.SigningAlg do
   end
 
   defp public_fields(%{"kty" => "AKP"} = jwk), do: Attesto.Key.public_map(jwk)
+  defp public_fields(%{"kty" => _kty} = jwk), do: Attesto.Key.public_map(jwk)
 
   # JOSE does not terminate when asked for the public form of a JWK Set.
   defp public_fields(_jwk) do
@@ -496,7 +509,7 @@ defmodule Attesto.SigningAlg do
   defp curve_suffix(%{"crv" => crv}), do: " curve #{inspect(crv)}"
   defp curve_suffix(_), do: ""
 
-  defp compatible?(alg, %{"kty" => "RSA"}) when alg in ~w(RS256 PS256), do: true
+  defp compatible?(alg, %{"kty" => "RSA"}) when alg in ~w(RS256 RS384 RS512 PS256 PS384 PS512), do: true
   defp compatible?("ES256", %{"kty" => "EC", "crv" => "P-256"}), do: true
   defp compatible?("ES384", %{"kty" => "EC", "crv" => "P-384"}), do: true
   defp compatible?("ES512", %{"kty" => "EC", "crv" => "P-521"}), do: true

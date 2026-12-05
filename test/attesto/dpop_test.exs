@@ -202,12 +202,37 @@ defmodule Attesto.DPoPTest do
   # -----------------------------------------------------------------
 
   describe "verify_proof/2 size bound" do
-    test "rejects a proof larger than 32 KiB before reading its header" do
-      {proof, _key, _claims, _header} =
-        valid_proof(claim_overrides: %{"padding" => String.duplicate("x", 32 * 1_024)})
+    test "keeps the classical proof ceiling at 16 KiB" do
+      {within_limit, _key, _claims, _header} =
+        valid_proof(claim_overrides: %{"padding" => String.duplicate("x", 10 * 1_024)})
 
-      assert byte_size(proof) > 32 * 1_024
-      assert {:error, :invalid_proof} = DPoP.verify_proof(proof, base_opts())
+      assert byte_size(within_limit) <= 16 * 1_024
+      assert {:ok, _verified} = DPoP.verify_proof(within_limit, base_opts())
+
+      {over_classical, _key, _claims, _header} =
+        valid_proof(claim_overrides: %{"padding" => String.duplicate("x", 13 * 1_024)})
+
+      assert byte_size(over_classical) > 16 * 1_024
+      assert byte_size(over_classical) < 32 * 1_024
+      assert {:error, :invalid_proof} = DPoP.verify_proof(over_classical, base_opts())
+      assert {:error, :invalid_proof} = DPoP.verify_proof(over_classical, base_opts(post_quantum: false))
+      assert {:error, :invalid_proof} = DPoP.verify_proof(over_classical, base_opts(post_quantum: "true"))
+    end
+
+    test "allows up to 32 KiB only when post_quantum: true and rejects larger proofs" do
+      {between_16k_and_32k, _key, _claims, _header} =
+        valid_proof(claim_overrides: %{"padding" => String.duplicate("x", 13 * 1_024)})
+
+      assert byte_size(between_16k_and_32k) > 16 * 1_024
+      assert byte_size(between_16k_and_32k) <= 32 * 1_024
+      assert {:ok, _verified} = DPoP.verify_proof(between_16k_and_32k, base_opts(post_quantum: true))
+
+      {over_pq, _key, _claims, _header} =
+        valid_proof(claim_overrides: %{"padding" => String.duplicate("x", 25 * 1_024)})
+
+      assert byte_size(over_pq) > 32 * 1_024
+      assert {:error, :invalid_proof} = DPoP.verify_proof(over_pq, base_opts())
+      assert {:error, :invalid_proof} = DPoP.verify_proof(over_pq, base_opts(post_quantum: true))
     end
   end
 

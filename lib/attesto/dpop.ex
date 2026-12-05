@@ -113,11 +113,11 @@ defmodule Attesto.DPoP do
   # generous for any legitimate scheme).
   @max_jti_length 256
   # A proof holds one public JWK plus a few registered claims and is read
-  # before any authentication. ML-DSA-87's public key and signature plus the
-  # builder's bounded nonce exceed the former 16 KiB ceiling, so retain a
-  # conservative fixed bound with enough room for every RFC 9964 parameter
-  # set and the existing claim limits.
-  @max_proof_bytes 32 * 1_024
+  # before any authentication. Keep the classical ceiling at 16 KiB; allow up
+  # to 32 KiB only when `post_quantum: true` is opted in so ML-DSA-87's public
+  # key, signature, and bounded nonce fit without widening classical bounds.
+  @max_classical_proof_bytes 16 * 1_024
+  @max_post_quantum_proof_bytes 32 * 1_024
 
   @type replay_check_fun :: (String.t(), pos_integer() -> :ok | {:error, :replay})
   @type nonce_check_fun :: (String.t() | nil -> :ok | {:error, :use_dpop_nonce})
@@ -238,7 +238,7 @@ defmodule Attesto.DPoP do
            JWS.protected_header(proof,
              error: :invalid_proof,
              crit_error: :unsupported_critical_header,
-             max_compact_bytes: @max_proof_bytes
+             max_compact_bytes: max_proof_bytes(opts)
            ),
          :ok <- check_typ(header),
          :ok <- check_alg(header, opts),
@@ -468,8 +468,15 @@ defmodule Attesto.DPoP do
       malformed_result: :halt,
       malformed_error: :invalid_proof,
       claims_map?: true,
+      max_compact_bytes: max_proof_bytes(opts),
       post_quantum: Keyword.get(opts, :post_quantum, false) == true
     )
+  end
+
+  defp max_proof_bytes(opts) do
+    if Keyword.get(opts, :post_quantum, false) == true,
+      do: @max_post_quantum_proof_bytes,
+      else: @max_classical_proof_bytes
   end
 
   # ----- internal: claim checks -----

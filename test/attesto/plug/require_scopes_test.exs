@@ -7,6 +7,7 @@ defmodule Attesto.Plug.RequireScopesTest do
 
   import Plug.Test
 
+  alias Attesto.DPoP
   alias Attesto.Plug.RequireScopes
 
   defp with_claims(claims) do
@@ -121,6 +122,44 @@ defmodule Attesto.Plug.RequireScopesTest do
       assert conn.status == 401
       assert conn.halted
       assert JSON.decode!(conn.resp_body)["error"] == "invalid_token"
+    end
+
+    test "DPoP-only unauthenticated requests expose the exact configured algorithms to transport hooks" do
+      parent = self()
+      algs = DPoP.allowed_algs(post_quantum: true)
+
+      opts =
+        RequireScopes.init(
+          scopes: ["documents.read"],
+          dpop_bound_access_tokens_required: true,
+          dpop_algs: algs,
+          www_authenticate: fn conn, challenge ->
+            send(parent, {:challenge, challenge})
+            Plug.Conn.put_resp_header(conn, "www-authenticate", challenge)
+          end
+        )
+
+      response = RequireScopes.call(conn(:get, "https://api.example.com/x"), opts)
+
+      assert_receive {:challenge, challenge}
+      assert String.starts_with?(challenge, "DPoP ")
+      assert challenge =~ ~s(algs="#{Enum.join(algs, " ")}")
+      assert response.status == 401
+    end
+
+    test "a composed DPoP-only challenge prefers the core verifier's post-quantum algorithm list" do
+      algs = DPoP.allowed_algs(post_quantum: true)
+      opts = RequireScopes.init(scopes: ["documents.read"], dpop_bound_access_tokens_required: true)
+
+      response =
+        conn(:get, "https://api.example.com/x")
+        |> Plug.Conn.put_private(:attesto_dpop_required, true)
+        |> Plug.Conn.put_private(:attesto_dpop_algs, algs)
+        |> RequireScopes.call(opts)
+
+      assert [challenge] = Plug.Conn.get_resp_header(response, "www-authenticate")
+      assert String.starts_with?(challenge, "DPoP ")
+      assert challenge =~ ~s(algs="#{Enum.join(algs, " ")}")
     end
 
     test "403 insufficient_scope carries the RFC 9728 resource_metadata pointer when configured" do

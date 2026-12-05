@@ -219,6 +219,10 @@ defmodule Attesto.Key do
 
   def public_map(jwk_map) when is_map(jwk_map) do
     if not single_jwk_map?(jwk_map), do: raise(ArgumentError, "expected a single JWK map, not a JWK set")
+
+    if not Attesto.SigningAlg.rsa_params_ok?(jwk_map),
+      do: raise(ArgumentError, "RSA key parameters are out of safe bounds")
+
     jwk_map |> JOSE.JWK.from_map() |> public_map()
   end
 
