@@ -20,9 +20,11 @@ advertising a profile it does not satisfy.
    sufficient.
 2. Use TLS 1.3 and prefer the RFC 10024 `X25519MLKEM768` hybrid group. Retain
    an approved classical fallback until every required peer interoperates.
-3. Use RSA keys of at least 3072 bits with PS256 when a current FAPI-compatible
-   migration step is needed. Rotate existing RSA-2048 keys normally rather
-   than invalidating them without a coordinated rollover.
+3. For a conservative classical migration step, use P-384 with ES384 where the
+   protocol profile and every peer permit it. FAPI 2.0 does not include ES384,
+   so use RSA keys of at least 3072 bits with PS256 in FAPI lanes. Rotate
+   existing P-256 and RSA-2048 keys normally rather than invalidating them
+   without a coordinated rollover. Neither option is post-quantum.
 4. Add RFC 9964 ML-DSA keys only to endpoints and peer relationships that have
    explicitly enabled the post-quantum policy. Publish old and new verification
    keys through the overlap window.
@@ -229,12 +231,35 @@ For host tests, `Attesto.Test.DPoP.generate_key("ML-DSA-65")` creates and
 returns an AKP proof key map (raising on failure), and both the proof builder
 and verifier still require `post_quantum: true` explicitly.
 
+For a protected-resource plug, enable post-quantum signatures in the resolved
+`Attesto.Config` and name the algorithms in the route policy:
+
+```elixir
+plug Attesto.Plug.Authenticate,
+  config: &MyApp.Attesto.config/0,
+  origin: "https://api.example",
+  replay_check: &MyApp.DPoPReplay.check_and_record/2,
+  dpop_algs: ["ES384", "PS256", "ML-DSA-65"]
+```
+
+`:dpop_algs` is a narrowing policy, not an enablement bypass. Attesto
+intersects it with runtime capabilities and `post_quantum_signatures`, then
+uses that same effective list for proof verification, DPoP challenges, and
+derived RFC 9728 metadata. A route whose configured list has no effective
+algorithm fails closed.
+
 ## Compliance lanes
 
 Use an explicit lane for each peer or endpoint:
 
 - **FAPI 2.0:** keep the existing FAPI algorithm allowlist. PS256 with
   RSA-3072 is a compatible near-term hardening step.
+- **General JOSE and DPoP:** where both peers advertise it and the governing
+  profile permits it, ES384 with a newly generated P-384 key is a conservative
+  classical hedge against a reduction in the security of 256-bit curves.
+  RFC 9449 allows registered asymmetric JOSE algorithms, but many deployed
+  DPoP implementations accept only ES256. Keep the negotiated overlap until
+  every required peer has been tested.
 - **RFC post-quantum:** opt in to RFC 9964 ML-DSA JWS/JWK support. RFC 9449
   allows registered asymmetric JOSE algorithms for DPoP, but both endpoints
   must support the selected algorithm.

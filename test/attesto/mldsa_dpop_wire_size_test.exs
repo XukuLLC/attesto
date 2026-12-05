@@ -54,6 +54,24 @@ defmodule Attesto.MLDSADPoPWireSizeTest do
       end
 
     assert {:ok, _verified} = Attesto.DPoP.verify_proof(proof, verify_opts)
+
+    algorithm = key["alg"]
+
+    assert {:ok, _verified} =
+             Attesto.DPoP.verify_proof(proof, Keyword.put(verify_opts, :accepted_algs, [algorithm]))
+
+    narrowed_error = if byte_size(proof) > 16 * 1_024, do: :invalid_proof, else: :invalid_alg
+
+    assert {:error, ^narrowed_error} =
+             Attesto.DPoP.verify_proof(proof, Keyword.put(verify_opts, :accepted_algs, ["PS256"]))
+
+    assert {:error, ^narrowed_error} =
+             proof
+             |> Attesto.DPoP.verify_proof(
+               verify_opts
+               |> Keyword.delete(:post_quantum)
+               |> Keyword.put(:accepted_algs, [algorithm])
+             )
   end
 
   defp check_nonce(nonce, nonce), do: :ok

@@ -259,6 +259,9 @@ Pass a JWK thumbprint at issue time, then verify the proof and the binding toget
 ```
 
 A DPoP- or mTLS-bound token presented without (or with a mismatched) proof is rejected, and a proof presented against a token that is not bound that way is rejected too.
+Pass `accepted_algs: ["PS256"]` to the direct verifier when an endpoint and
+its clients have coordinated on PS256 proof keys; omit it to retain the
+runtime-supported asymmetric set.
 
 ### Verification option conventions
 
@@ -565,7 +568,9 @@ requires replay protection (or the explicit single-node acknowledgement),
 rejects Bearer presentation before token verification, and returns a `DPoP`
 challenge carrying the verifier's actual `algs` list. Advertise the same policy
 as `dpop_bound_access_tokens_required: true` in RFC 9728 protected-resource
-metadata.
+metadata. Set `dpop_algs: [...]` to narrow proof verification; Attesto uses the
+same runtime-filtered list for verification, challenges, and derived metadata,
+and rejects a policy that enables no supported algorithm.
 `Attesto.Plug.OAuthError` renders the RFC 6750 / RFC 9449 responses
 (`WWW-Authenticate`, `DPoP-Nonce`, `invalid_token`, `invalid_dpop_proof`,
 `insufficient_scope`, `use_dpop_nonce`). `Plug` is an optional dependency:

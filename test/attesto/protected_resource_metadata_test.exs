@@ -120,6 +120,35 @@ defmodule Attesto.ProtectedResourceMetadataTest do
       assert meta["dpop_signing_alg_values_supported"] == DPoP.allowed_algs()
     end
 
+    test "derives the same narrowed DPoP policy enforced by the plug" do
+      meta =
+        ResourceMetadata.protected_resource(
+          resource: "https://api.example.com/",
+          authorization_servers: ["https://auth.example.com/"],
+          authenticate: [
+            replay_check: fn _key, _ttl -> :ok end,
+            dpop_algs: ["PS256"]
+          ]
+        )
+
+      assert meta["dpop_signing_alg_values_supported"] == ["PS256"]
+    end
+
+    test "rejects an invalid derived DPoP policy instead of silently filtering it" do
+      for algorithms <- [["PS256", "HS256"], ["PS256", "PS256"], []] do
+        assert_raise ArgumentError, ~r/:dpop_algs/, fn ->
+          ResourceMetadata.protected_resource(
+            resource: "https://api.example.com/",
+            authorization_servers: ["https://auth.example.com/"],
+            authenticate: [
+              replay_check: fn _key, _ttl -> :ok end,
+              dpop_algs: algorithms
+            ]
+          )
+        end
+      end
+    end
+
     test "derives DPoP-only presentation metadata from authentication policy" do
       meta =
         ResourceMetadata.protected_resource(

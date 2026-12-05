@@ -50,6 +50,12 @@ if Code.ensure_loaded?(Plug.Conn) do
       * `:nonce_issue` - a zero-arity function returning a fresh DPoP nonce
         for the `use_dpop_nonce` challenge (required if `:nonce_check` is
         set), e.g. `&Attesto.DPoP.NonceStore.ETS.issue/0`.
+      * `:dpop_algs` - a non-empty list of asymmetric JOSE algorithm names
+        that narrows DPoP proof verification. The same effective list is
+        advertised in DPoP challenges and protected-resource metadata.
+        Runtime support and `config.post_quantum_signatures` can narrow it
+        further; the option can never enable an algorithm Attesto would
+        otherwise reject.
       * `:cert_der` - `(conn -> der_binary | nil)`; the DER of the client
         certificate the TLS layer authenticated. TLS termination varies, so
         the host supplies it. When it returns a certificate, its RFC 8705
@@ -191,6 +197,7 @@ if Code.ensure_loaded?(Plug.Conn) do
 
       validate_htu_options!(opts, Keyword.get(init_opts, :require_dpop_pin?, true))
       validate_dpop_required!(opts)
+      validate_dpop_algs!(opts)
       OAuthError.validate_challenge_scopes!(opts)
 
       opts
@@ -220,6 +227,32 @@ if Code.ensure_loaded?(Plug.Conn) do
           raise ArgumentError,
                 "Attesto.Plug.Authenticate: :dpop_bound_access_tokens_required must be a boolean; " <>
                   "got #{inspect(other)}"
+      end
+    end
+
+    defp validate_dpop_algs!(opts) do
+      case Keyword.fetch(opts, :dpop_algs) do
+        :error ->
+          :ok
+
+        {:ok, algorithms}
+        when is_list(algorithms) and algorithms != [] ->
+          if Enum.all?(algorithms, &(is_binary(&1) and &1 != "")) and
+               Enum.uniq(algorithms) == algorithms and
+               DPoP.allowed_algs(post_quantum: true, accepted_algs: algorithms) == algorithms do
+            :ok
+          else
+            raise ArgumentError,
+                  "Attesto.Plug.Authenticate: :dpop_algs must be a non-empty list of " <>
+                    "unique, runtime-supported asymmetric DPoP algorithm strings; " <>
+                    "got #{inspect(algorithms)}"
+          end
+
+        {:ok, algorithms} ->
+          raise ArgumentError,
+                "Attesto.Plug.Authenticate: :dpop_algs must be a non-empty list of " <>
+                  "unique, runtime-supported asymmetric DPoP algorithm strings; " <>
+                  "got #{inspect(algorithms)}"
       end
     end
 
@@ -627,6 +660,7 @@ if Code.ensure_loaded?(Plug.Conn) do
       verify_opts =
         [http_method: conn.method, http_uri: http_uri, access_token: token]
         |> put_opt(:post_quantum, post_quantum_signatures?(config))
+        |> put_opt(:accepted_algs, Keyword.get(opts, :dpop_algs))
         |> put_opt(:nonce_check, Keyword.get(opts, :nonce_check))
         |> put_opt(:now, Keyword.get(opts, :now))
         |> put_opt(:max_age_seconds, Keyword.get(opts, :dpop_max_age_seconds))
@@ -936,6 +970,8 @@ if Code.ensure_loaded?(Plug.Conn) do
     @doc false
     @spec dpop_challenge_options(keyword()) :: keyword()
     def dpop_challenge_options(opts) when is_list(opts) do
+      validate_dpop_algs!(opts)
+
       if accepts_dpop?(opts) do
         config = if Keyword.has_key?(opts, :config), do: resolve_config(opts)
         put_dpop_challenge_algs(opts, config)
@@ -946,11 +982,22 @@ if Code.ensure_loaded?(Plug.Conn) do
 
     defp put_dpop_challenge_algs(opts, config) do
       if accepts_dpop?(opts) do
-        Keyword.put(
-          opts,
-          :dpop_algs,
-          DPoP.allowed_algs(post_quantum: post_quantum_signatures?(config))
-        )
+        alg_opts = [post_quantum: post_quantum_signatures?(config)]
+
+        alg_opts =
+          if Keyword.has_key?(opts, :dpop_algs),
+            do: Keyword.put(alg_opts, :accepted_algs, Keyword.fetch!(opts, :dpop_algs)),
+            else: alg_opts
+
+        case DPoP.allowed_algs(alg_opts) do
+          [] ->
+            raise ArgumentError,
+                  "Attesto.Plug.Authenticate: :dpop_algs enables no runtime-supported " <>
+                    "algorithm under the configured post-quantum policy"
+
+          algorithms ->
+            Keyword.put(opts, :dpop_algs, algorithms)
+        end
       else
         Keyword.delete(opts, :dpop_algs)
       end

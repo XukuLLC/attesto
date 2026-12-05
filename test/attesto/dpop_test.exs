@@ -105,6 +105,30 @@ defmodule Attesto.DPoPTest do
       assert jkt == JOSE.JWK.thumbprint(key)
     end
 
+    test "accepted_algs narrows verification without widening the fixed policy" do
+      {es256_proof, _key, _claims, _header} = valid_proof()
+
+      rsa_key = gen_rsa_key()
+      ps256_header = build_header(public_map(rsa_key), %{"alg" => "PS256"})
+      ps256_proof = sign_proof(rsa_key, ps256_header, build_claims())
+
+      assert {:ok, _result} =
+               DPoP.verify_proof(es256_proof, base_opts(accepted_algs: ["ES256"]))
+
+      assert {:error, :invalid_alg} =
+               DPoP.verify_proof(es256_proof, base_opts(accepted_algs: ["PS256"]))
+
+      assert {:ok, _result} =
+               DPoP.verify_proof(ps256_proof, base_opts(accepted_algs: ["PS256"]))
+
+      assert {:error, :invalid_alg} =
+               DPoP.verify_proof(ps256_proof, base_opts(accepted_algs: ["ES256"]))
+
+      assert DPoP.allowed_algs(accepted_algs: ["PS256", "HS256", "PS256", "none"]) == ["PS256"]
+      assert DPoP.allowed_algs(accepted_algs: []) == []
+      assert DPoP.allowed_algs(accepted_algs: "PS256") == []
+    end
+
     test "rejects RSA proof keys with moduli below 2048 bits" do
       key = gen_rsa_key(1024)
       ps512_key = gen_rsa_key(1536)
@@ -225,7 +249,19 @@ defmodule Attesto.DPoPTest do
 
       assert byte_size(between_16k_and_32k) > 16 * 1_024
       assert byte_size(between_16k_and_32k) <= 32 * 1_024
-      assert {:ok, _verified} = DPoP.verify_proof(between_16k_and_32k, base_opts(post_quantum: true))
+
+      if DPoP.post_quantum_algs() == [] do
+        assert {:error, :invalid_proof} =
+                 DPoP.verify_proof(between_16k_and_32k, base_opts(post_quantum: true))
+      else
+        assert {:ok, _verified} = DPoP.verify_proof(between_16k_and_32k, base_opts(post_quantum: true))
+      end
+
+      assert {:error, :invalid_proof} =
+               DPoP.verify_proof(
+                 between_16k_and_32k,
+                 base_opts(post_quantum: true, accepted_algs: ["ES256"])
+               )
 
       {over_pq, _key, _claims, _header} =
         valid_proof(claim_overrides: %{"padding" => String.duplicate("x", 25 * 1_024)})

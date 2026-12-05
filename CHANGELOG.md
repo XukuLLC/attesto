@@ -6,6 +6,25 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [Unreleased]
+
+### Added
+
+- DPoP verification accepts an `accepted_algs` narrowing policy.
+  `Attesto.Plug.Authenticate` exposes the same policy as `:dpop_algs` and
+  derives challenges and protected-resource metadata from the exact effective
+  list.
+
+### Security
+
+- DPoP algorithm policy is enforced by proof verification rather than only
+  advertised. Unknown, unavailable, symmetric, unsecured, disabled
+  post-quantum, empty, and malformed policies fail closed and cannot widen
+  Attesto's fixed asymmetric whitelist.
+- Document ES384 with P-384 as a negotiated classical migration option for
+  general JOSE and DPoP deployments. FAPI lanes remain on their specified
+  allowlist, where RSA-3072 with PS256 is the compatible classical bridge.
+
 ## [2.37.0] - 2026-12-05
 
 ### Added
