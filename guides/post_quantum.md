@@ -277,6 +277,56 @@ algorithm, the certificate path is valid under the deployment trust policy,
 and the endpoint has opted in. Runtime support alone does not establish trust
 or certification status.
 
+RFC 10073 defines 18 Composite ML-DSA certificate algorithms. Attesto verifies
+all 18 through `Attesto.X509.verify/2` when `post_quantum: true` is explicit:
+
+```elixir
+Attesto.X509.verify(leaf_first_der_chain,
+  trusted_certificates: trust_anchors,
+  post_quantum: true,
+  openssl: "/usr/bin/openssl"
+)
+```
+
+Both the ML-DSA and traditional signature components must verify. Algorithm
+identifiers must have absent parameters; the fixed RFC context label, exact
+component split, key sizes, RSA modulus size and exponent, EC point, PSS
+parameters, and signature encodings are enforced. A missing executable,
+unsupported `context-string` option, timeout, or oversized subprocess output
+rejects the path. External verification uses OpenSSL 3.5 or later because OTP
+29 does not expose the non-empty ML-DSA context required by RFC 10073. Attesto
+invokes the configured executable directly without a shell, stores only public
+verification inputs in a private temporary directory, and applies one bounded
+subprocess budget across candidate trust anchors.
+
+RFC 10073 establishes EUF-CMA security when at least one component remains
+EUF-CMA secure and the pre-hash is collision resistant. It does not preserve
+all strong-unforgeability properties of pure ML-DSA: none of the registered
+composites provides quantum SUF-CMA security. Do not replace pure ML-DSA with a
+composite in a protocol that requires SUF-CMA without a protocol-specific
+analysis.
+
+RFC 10073 Section 10.4 recommends that application profiles select a small
+interoperable subset rather than enabling arbitrary negotiation. With no
+legacy or regulatory constraint, prefer
+`id-MLDSA65-ECDSA-P256-SHA512`. The RFC recommends
+`id-MLDSA65-RSA3072-PSS-SHA512` where RSA is required,
+`id-MLDSA44-ECDSA-P256-SHA256` or `id-MLDSA44-Ed25519-SHA512` for bandwidth or
+performance constraints, `id-MLDSA87-ECDSA-P384-SHA512` for NIST Level 5-only
+use, and `id-MLDSA65-Ed25519-SHA512` when the traditional component primitive
+must provide SUF-CMA. That last profile does not make the overall composite
+quantum SUF-CMA.
+
+Attesto supports composite CA and intermediate certificates whose validated
+leaf key is classical or pure ML-DSA. It rejects a composite leaf key instead
+of returning only one component: RFC 10073 defines X.509 encodings, not a JOSE
+composite key or JWS algorithm. This feature verifies certificate paths; it
+does not generate composite keys or issue composite certificates. Component
+keys MUST NOT be reused between composite and non-composite keys or across
+multiple composite keys, as required by RFC 10073 Sections 3.1 and 9.3. This is
+a key-generation and issuance obligation; path verification cannot establish
+global key-reuse history.
+
 ## Current boundary: encrypted JOSE and wallet protocols
 
 Attesto's encrypted JOSE and wallet-attestation paths currently use their
@@ -302,5 +352,6 @@ key rotation, and minimum data retention.
 
 Relevant standards are [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024),
 [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964),
-[RFC 9881](https://www.rfc-editor.org/rfc/rfc9881), and
+[RFC 9881](https://www.rfc-editor.org/rfc/rfc9881),
+[RFC 10073](https://www.rfc-editor.org/rfc/rfc10073), and
 [RFC 9449](https://www.rfc-editor.org/rfc/rfc9449).
