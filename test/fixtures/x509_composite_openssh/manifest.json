@@ -1,0 +1,12 @@
+{
+  "source": "https://github.com/openssh/openssh-portable/tree/ad8bbb13034a59bc04c2f68c4717ca782dbc7cc0/regress/unittests/sshsig/testdata",
+  "source_commit": "ad8bbb13034a59bc04c2f68c4717ca782dbc7cc0",
+  "inputs": {
+    "message": "This is a test, this is only a test",
+    "namespace": "unittest"
+  },
+  "files": {
+    "mldsa87-p384.pub": "7642e4abbfa2dcf30198d9e2625f93dbdc270bfc72b3151fc8901d1790cb2d2d",
+    "mldsa87-p384.sig": "bd18feb7b685981d2b81297845e53fbe5e50c09993aaf6ad79891cd63de321f1"
+  }
+}

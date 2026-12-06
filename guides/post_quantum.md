@@ -307,15 +307,20 @@ composite in a protocol that requires SUF-CMA without a protocol-specific
 analysis.
 
 RFC 10073 Section 10.4 recommends that application profiles select a small
-interoperable subset rather than enabling arbitrary negotiation. With no
-legacy or regulatory constraint, prefer
-`id-MLDSA65-ECDSA-P256-SHA512`. The RFC recommends
+interoperable subset rather than enabling arbitrary negotiation. Its
+general-purpose baseline is `id-MLDSA65-ECDSA-P256-SHA512`; treat that as the
+RFC baseline rather than an unconditional operational default. For a new,
+size-tolerant deployment seeking a larger traditional security margin and
+NIST Level 5 parameters, prefer `id-MLDSA87-ECDSA-P384-SHA512`. The same
+component pairing is used by
+[`ssh-mldsa87-p384`](https://datatracker.ietf.org/doc/draft-ietf-sshm-composite-sigs/),
+but SSH key and signature encodings are not wire-compatible with RFC 10073.
+The RFC also recommends
 `id-MLDSA65-RSA3072-PSS-SHA512` where RSA is required,
 `id-MLDSA44-ECDSA-P256-SHA256` or `id-MLDSA44-Ed25519-SHA512` for bandwidth or
-performance constraints, `id-MLDSA87-ECDSA-P384-SHA512` for NIST Level 5-only
-use, and `id-MLDSA65-Ed25519-SHA512` when the traditional component primitive
-must provide SUF-CMA. That last profile does not make the overall composite
-quantum SUF-CMA.
+performance constraints, and `id-MLDSA65-Ed25519-SHA512` when the traditional
+component primitive must provide SUF-CMA. That last profile does not make the
+overall composite quantum SUF-CMA.
 
 Attesto supports composite CA and intermediate certificates whose validated
 leaf key is classical or pure ML-DSA. It rejects a composite leaf key instead
