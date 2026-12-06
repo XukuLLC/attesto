@@ -6,6 +6,20 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## Unreleased
+
+### Added
+
+- An independently generated OpenSSH `ssh-mldsa87-p384` SSHSIG fixture verifies
+  through Attesto's RFC 10073 implementation after translating only the SSH
+  public-key and ECDSA signature encodings.
+
+### Changed
+
+- The post-quantum guide distinguishes RFC 10073's general-purpose
+  ML-DSA-65/P-256 baseline from the risk-averse, size-tolerant
+  ML-DSA-87/P-384 profile used by the SSH composite-signature draft.
+
 ## [2.38.0] - 2026-12-05
 
 ### Added
