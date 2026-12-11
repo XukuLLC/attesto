@@ -477,8 +477,12 @@ defmodule Attesto.X509.CompositeMLDSA do
     # All supported RFC 10073 ECDSA curves are prime-field short Weierstrass
     # curves with cofactor 1. Every affine (x, y) in [0, p - 1]^2 satisfying
     # y^2 = x^3 + ax + b (mod p) is a valid non-infinity point in the subgroup.
-    with {{:prime_field, prime_bytes}, {a_bytes, b_bytes, _seed}, _base, _order, cofactor} <-
-           :crypto.ec_curve(curve),
+    # `apply/3` because Dialyzer's success typing for `:crypto.ec_curve/1`
+    # covers only binary-field curves; every curve passed here is prime-field.
+    # credo:disable-for-next-line Credo.Check.Refactor.Apply
+    curve_parameters = apply(:crypto, :ec_curve, [curve])
+
+    with {{:prime_field, prime_bytes}, {a_bytes, b_bytes, _seed}, _base, _order, cofactor} <- curve_parameters,
          1 <- decode_cofactor(cofactor),
          coord_size = byte_size(prime_bytes),
          true <- byte_size(coordinates) == 2 * coord_size do

@@ -934,7 +934,7 @@ defmodule Attesto.X509 do
   defp allowed_pss_signature_params?(_params), do: false
 
   defp pkix_options(leaf, purpose, waive_anchor, verified_composite_signatures) do
-    if purpose == :generic and is_nil(waive_anchor) and MapSet.size(verified_composite_signatures) == 0 do
+    if purpose == :generic and is_nil(waive_anchor) and Enum.empty?(verified_composite_signatures) do
       []
     else
       state = %{

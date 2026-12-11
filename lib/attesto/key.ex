@@ -50,22 +50,22 @@ defmodule Attesto.Key do
   # (y >= p, or sign = 1 when x = 0) are refused separately in
   # validate_edwards_encoding/4.
   @ed25519_order8_y 0x05FC536D880238B13933C6D305ACDFD5F098EFF289F4C345B027B2C28F95E826
-  @ed25519_small_order_points MapSet.new([
-                                <<1::little-256>>,
-                                <<@ed25519_prime - 1::little-256>>,
-                                <<0::little-256>>,
-                                <<Bitwise.bsl(1, 255)::little-256>>,
-                                <<@ed25519_order8_y::little-256>>,
-                                <<@ed25519_order8_y + Bitwise.bsl(1, 255)::little-256>>,
-                                <<@ed25519_prime - @ed25519_order8_y::little-256>>,
-                                <<@ed25519_prime - @ed25519_order8_y + Bitwise.bsl(1, 255)::little-256>>
-                              ])
-  @ed448_small_order_points MapSet.new([
-                              <<1::little-448, 0::8>>,
-                              <<@ed448_prime - 1::little-448, 0::8>>,
-                              <<0::little-448, 0::8>>,
-                              <<0::little-448, 0x80::8>>
-                            ])
+  @ed25519_small_order_points [
+    <<1::little-256>>,
+    <<@ed25519_prime - 1::little-256>>,
+    <<0::little-256>>,
+    <<Bitwise.bsl(1, 255)::little-256>>,
+    <<@ed25519_order8_y::little-256>>,
+    <<@ed25519_order8_y + Bitwise.bsl(1, 255)::little-256>>,
+    <<@ed25519_prime - @ed25519_order8_y::little-256>>,
+    <<@ed25519_prime - @ed25519_order8_y + Bitwise.bsl(1, 255)::little-256>>
+  ]
+  @ed448_small_order_points [
+    <<1::little-448, 0::8>>,
+    <<@ed448_prime - 1::little-448, 0::8>>,
+    <<0::little-448, 0::8>>,
+    <<0::little-448, 0x80::8>>
+  ]
   @supported_pem_curves [
     {1, 2, 840, 10_045, 3, 1, 7},
     {1, 3, 132, 0, 34},
@@ -467,7 +467,7 @@ defmodule Attesto.Key do
     y = :binary.decode_unsigned(<<prefix::binary, high_bits>>, :little)
 
     # On both curves, x = 0 gives y² = 1.
-    y < prime and not (sign == 1 and y in [1, prime - 1]) and not MapSet.member?(small_order_points, bytes)
+    y < prime and not (sign == 1 and y in [1, prime - 1]) and bytes not in small_order_points
   end
 
   defp valid_edwards_bytes?(_bytes, _size, _prime, _small_order_points), do: false
