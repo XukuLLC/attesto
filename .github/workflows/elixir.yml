@@ -24,13 +24,13 @@ jobs:
       matrix:
         include:
           - elixir: "1.18.1"
-            otp: "27.3.4.19"
+            otp: "27.3.4.21"
           - elixir: "1.18.4"
-            otp: "28.5.0.8"
+            otp: "28.5.0.10"
           - elixir: "1.19.4"
-            otp: "28.5.0.8"
-          - elixir: "1.20.1"
-            otp: "29.1.3"
+            otp: "28.5.0.10"
+          - elixir: "1.20.5"
+            otp: "29.2"
             lint: true
 
     env:
@@ -46,8 +46,13 @@ jobs:
           elixir-version: ${{ matrix.elixir }}
           otp-version: ${{ matrix.otp }}
 
+      - name: Report crypto runtime
+        run: |
+          openssl version -a | head -3 || true
+          erl -noshell -eval '_ = application:load(crypto), {ok, Vsn} = application:get_key(crypto, vsn), io:format("OTP ~s, crypto ~s, ~p~n", [erlang:system_info(otp_release), Vsn, crypto:info_lib()]), halt().'
+
       - name: Set up Go for ML-DSA interoperability
-        if: ${{ matrix.otp == '29.1.3' }}
+        if: ${{ matrix.otp == '29.2' }}
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
@@ -125,7 +130,7 @@ jobs:
         run: mix test test/attesto/dpop_test.exs
 
       - name: Require ML-DSA capability and run positive paths
-        if: ${{ matrix.otp == '29.1.3' }}
+        if: ${{ matrix.otp == '29.2' }}
         env:
           ATTESTO_REQUIRE_MLDSA: "1"
         run: >-
@@ -136,6 +141,7 @@ jobs:
           test/attesto/mldsa_expanded_key_tamper_test.exs
           test/attesto/mldsa_interop_test.exs
           test/attesto/x509_composite_ml_dsa_test.exs
+          test/attesto/x509_composite_openssh_interop_test.exs
           test/attesto/x509_mldsa_test.exs
           test/attesto/x509_mldsa_fixture_provenance_test.exs
           test/mix/tasks/attesto_mldsa_generate_test.exs
@@ -196,8 +202,13 @@ jobs:
       - name: Set up Elixir
         uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
-          elixir-version: "1.20.1"
-          otp-version: "29.1.3"
+          elixir-version: "1.20.5"
+          otp-version: "29.2"
+
+      - name: Report crypto runtime
+        run: |
+          openssl version -a | head -3 || true
+          erl -noshell -eval '_ = application:load(crypto), {ok, Vsn} = application:get_key(crypto, vsn), io:format("OTP ~s, crypto ~s, ~p~n", [erlang:system_info(otp_release), Vsn, crypto:info_lib()]), halt().'
 
       - name: Compile attesto with no optional deps present
         working-directory: .github/no-optional-deps
@@ -232,8 +243,13 @@ jobs:
       - name: Set up Elixir
         uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
-          elixir-version: "1.20.1"
-          otp-version: "29.1.3"
+          elixir-version: "1.20.5"
+          otp-version: "29.2"
+
+      - name: Report crypto runtime
+        run: |
+          openssl version -a | head -3 || true
+          erl -noshell -eval '_ = application:load(crypto), {ok, Vsn} = application:get_key(crypto, vsn), io:format("OTP ~s, crypto ~s, ~p~n", [erlang:system_info(otp_release), Vsn, crypto:info_lib()]), halt().'
 
       - name: Set up Python 3.14 (in-process parity stack)
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0

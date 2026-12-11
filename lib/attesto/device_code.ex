@@ -210,7 +210,9 @@ defmodule Attesto.DeviceCode do
   binding the resolved resource owner.
 
   `approval` carries `:subject` (required), the granted `:scope`, and a
-  lossless, string-keyed I-JSON `:claims` object. Persisted claim numbers are
+  lossless, string-keyed I-JSON `:claims` object. Omitting `:scope` grants `[]`
+  (no scopes); contrast `Attesto.CIBA.approve/4`, where omitting `:scope` (or
+  passing `nil`) grants the full requested scope. Persisted claim numbers are
   exact-range integers, not floats. Atomic `pending` → `approved`. Returns `:ok`, or `{:error, reason}`
   (`:not_found` / `:already_decided` / `:expired` / `:invalid_user_code` /
   `:invalid_subject` / `:invalid_scope` / `:invalid_claims`). A granted scope

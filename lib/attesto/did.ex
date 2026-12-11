@@ -133,6 +133,9 @@ defmodule Attesto.Did do
       not Attesto.Key.single_jwk_map?(jwk) ->
         {:error, :invalid_jwk}
 
+      Attesto.Key.validate_public_point(jwk) != :ok ->
+        {:error, :invalid_jwk}
+
       true ->
         parse_public_jwk(jwk)
     end

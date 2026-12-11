@@ -6,10 +6,14 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
-## Unreleased
+## [2.39.0] - 2026-12-10
 
 ### Added
 
+- `Attesto.Discovery.metadata/2` (and `Attesto.OpenIDDiscovery.metadata/2` via
+  forwarding) accepts `:dpop_algs` to narrow `dpop_signing_alg_values_supported`
+  with the same validation and `post_quantum_signatures` filtering as
+  `Attesto.Plug.Authenticate`.
 - An independently generated OpenSSH `ssh-mldsa87-p384` SSHSIG fixture verifies
   through Attesto's RFC 10073 implementation after translating only the SSH
   public-key and ECDSA signature encodings.
@@ -19,6 +23,138 @@ defaults in a minor release.
 - The post-quantum guide distinguishes RFC 10073's general-purpose
   ML-DSA-65/P-256 baseline from the risk-averse, size-tolerant
   ML-DSA-87/P-384 profile used by the SSH composite-signature draft.
+
+### Behavior change
+
+- `Attesto.X509.verify/2` now computes `authority_key_identifiers` over the
+  validated path only (leaf up to, not including, the selected trust anchor)
+  rather than over the whole supplied chain.
+  - Before: with `haip: false` and the selected trust anchor embedded in the
+    supplied chain, `authority_key_identifiers` included Authority Key
+    Identifiers from the embedded anchor and any unvalidated certificates
+    trailing after it.
+  - After: `authority_key_identifiers` includes only Authority Key Identifiers
+    from the validated certificates below the selected trust anchor.
+- `Attesto.RequestObject.verify/3` and `verify_with_claims/3` now refuse a
+  present `exp` or `nbf` claim that is not a non-negative integer NumericDate
+  (such as a float, string, negative integer, or JSON `null`) under the default
+  policy, matching every other JWT verifier in the library (RFC 7519 §§2,
+  4.1.4, and 4.1.5). Omitted optional `exp` and `nbf` claims remain accepted
+  when `:require_exp` / `:require_nbf` are `false`.
+  - Before: under the default policy (`require_exp: false`, `require_nbf: false`),
+    a present non-integer or negative `exp` or `nbf` (for example a float `exp`
+    in the past or a float `nbf` in the future) was treated as absent and
+    accepted.
+  - After: a present non-integer or negative `exp` returns `{:error, :expired}`,
+    and a present non-integer or negative `nbf` returns `{:error, :not_yet_valid}`
+    regardless of `:require_exp` and `:require_nbf`.
+- `Attesto.Plug.Authenticate` now validates `:dpop_algs` against the effective
+  post-quantum policy at `init/1` when `:config` is a static `%Attesto.Config{}`
+  and fails closed with a 401 `invalid_dpop_proof` response plus one
+  `Logger.error` entry (with no request data) when a per-request `:config`
+  resolver empties `:dpop_algs`.
+  - Before: `Authenticate.init(config: %Attesto.Config{post_quantum_signatures: false}, dpop_algs: ["ML-DSA-65"], ...)`
+    succeeded at boot and raised `ArgumentError` on every request; a per-request
+    `:config` resolver with the same mismatch also raised `ArgumentError` (500).
+  - After: static `%Attesto.Config{}` raises `ArgumentError` at `init/1`, and a
+    per-request `:config` resolver returns 401 `invalid_dpop_proof` with no
+    `algs` parameter and logs `"Attesto DPoP algorithm policy left no accepted algorithms"`.
+- Telemetry events sanitize client identifiers with
+  `Attesto.Telemetry.sanitize_client_id/1`, and the DPoP replay event carries
+  the replay-storage key (`base64url(SHA-256(jkt <> ":" <> jti))`) under a new
+  `:replay_key` metadata key in place of `:jti`.
+  - Before: `[:attesto, :refresh_token, :client_mismatch]` emitted raw
+    request-supplied `:presented_client_id`,
+    `[:attesto, :token, :sender_constraint_mismatch]` emitted raw token
+    `:client_id`, and `[:attesto, :dpop, :replay_detected]` emitted raw
+    client-chosen `:jti` bytes.
+  - After: oversized, blank, invalid UTF-8, control-character, line-separator,
+    or bidi-control client identifiers are emitted as `nil`, and
+    `[:attesto, :dpop, :replay_detected]` emits the 43-character base64url
+    SHA-256 replay key as `:replay_key` and no `:jti` key. Handlers that read
+    `metadata.jti` must read `metadata.replay_key`; the raw `jti` is no longer
+    available, so correlating with a client's proof means hashing
+    `jkt <> ":" <> jti` the same way.
+
+### Security
+
+- the composite ML-DSA certificate verifier now enforces canonical Edwards point encoding
+  (`y < p` and clear sign bit when `x = 0`) and refuses small-order Ed25519
+  (order dividing 8) and Ed448 (order dividing 4) torsion points (RFC 8032
+  §§5.1.3 and 5.2.3) during composite SPKI inspection and standalone
+  verification, refusing composite certificates and trust anchors with
+  degenerate EdDSA halves.
+- the composite ML-DSA certificate verifier now verifies that the signature algorithm OID of
+  a classically or pure-ML-DSA signed certificate with a composite subject key
+  matches the issuer SPKI key family, Edwards curve, or ML-DSA parameter set
+  before calling `:public_key.verify/4` (RFC 5280 §6.1.3), closing the gap left
+  when OTP signature validation is waived on composite surrogate paths.
+- `Attesto.X509.verify/2` and `valid_trust_anchors?/1` now explicitly verify
+  that each certificate's signature algorithm OID matches its issuer's SPKI
+  algorithm (RSA PKCS#1/PSS for RSA keys, ECDSA OIDs for allowed prime-field EC
+  curves, Ed25519/Ed448 for the matching OKP key, and the exact ML-DSA OID for
+  the matching ML-DSA key) before invoking OTP path validation (RFC 5280
+  §6.1.3), removing reliance on OTP patch level for relabelled certificates.
+- `Attesto.SdJwtVc` adds `vct#integrity` and `aka_vcts` to the registered
+  claims that must not be selectively disclosed
+  (`draft-ietf-oauth-sd-jwt-vc-28` §2.2.2.3), and refuses selectively disclosed
+  subclaims under any never-disclosable registered claim (`iss`, `nbf`, `exp`,
+  `cnf`, `vct`, `vct#integrity`, `aka_vcts`, `status`): `issue/2` keeps
+  `vct#integrity` and `aka_vcts` visible in the Issuer-signed JWT even if
+  listed in `:disclosable`, and `verify/3` refuses a presentation that supplies
+  any of those claims or their subclaims through disclosures with
+  `{:error, :disclosed_registered_claim}`.
+- `Attesto.StatusList.verify/3` and `verify_cwt/3` (as well as
+  `verify_identifier_list_cwt/3`) now enforce a present `nbf` claim (JWT `"nbf"`
+  per RFC 7519 §4.1.5 and CWT claim `5` per RFC 8392 §3.1.5) with the module's
+  clock-skew leeway, returning `{:error, :not_yet_valid}` for future values and
+  `{:error, :invalid_status_list}` for non-integer or negative values.
+- `Attesto.Key.verification_jwk/2` and `Attesto.Did.resolve/2` refuse canonical
+  encodings of small-order Ed25519 (order dividing 8) and Ed448 (order dividing
+  4) torsion points (RFC 8032 §§5.1.3 and 5.2.3), closing signature forgery
+  without a private key across DPoP proofs, JWK sets, `cnf.jwk`, `did:jwk`,
+  `did:key`, Federation JWKS, and SIOP `sub_jwk`.
+- Raised the documented Erlang/OTP runtime floor and CI pins to OTP 27.3.4.21,
+  28.5.0.10, and 29.2 (December 2026 security releases) covering
+  CVE-2026-129343, CVE-2026-130425, CVE-2026-123639, CVE-2026-128875, and
+  CVE-2026-133565 in `public_key`, `ssl`, and `inet_drv`.
+- `Attesto.X509.verify/2` refuses chains containing ML-DSA or RFC 10073
+  Composite ML-DSA algorithm OIDs before composite certificate inspection when
+  `post_quantum: true` is not set. When `post_quantum: true` is set, each
+  composite chain certificate is inspected once per `verify/2` call and reused
+  across candidate trust anchors, and prime-field EC point validation checks
+  the curve equation directly without generating an ephemeral key or running
+  ECDH.
+- RFC 10073 Composite ML-DSA path verification verifies the link signed by the
+  trust anchor first and walks down toward the leaf, and checks the in-process
+  traditional signature component before spawning OpenSSL for ML-DSA. Both
+  components remain mandatory for acceptance.
+
+### Documentation
+
+- Updated the documented ML-DSA runtime floor across `Attesto.MLDSA`,
+  `Attesto.X509`, `SECURITY.md`, and `guides/post_quantum.md` from OTP 29 to
+  OTP 28.5 or later (patched per `SECURITY.md`) linked to OpenSSL 3.5 or later,
+  matching OTP 28.5's ML-DSA support in `:crypto` and `:public_key`.
+
+- Correction to the 2.37.0 release notes (behavior change): every DPoP
+  `WWW-Authenticate` challenge emitted by `Attesto.Plug.OAuthError` (401
+  responses and 403 `insufficient_scope` responses) carries an `algs`
+  parameter per RFC 9449 §7.1 when an effective DPoP algorithm list is
+  configured or stored on `conn.private[:attesto_dpop_algs]`.
+  - Before (2.36.0):
+    - 401: `WWW-Authenticate: DPoP error="invalid_dpop_proof", error_description="invalid_signature"`
+    - 403: `WWW-Authenticate: DPoP error="insufficient_scope", error_description="insufficient scope", scope="documents.read"`
+  - After (2.37.0):
+    - 401: `WWW-Authenticate: DPoP error="invalid_dpop_proof", error_description="invalid_signature", algs="ES256 ES384 ..."`
+    - 403: `WWW-Authenticate: DPoP error="insufficient_scope", error_description="insufficient scope", scope="documents.read", algs="ES256 ES384 ..."`
+
+### Fixed
+
+- OpenSSL subprocess execution in the composite ML-DSA certificate verifier and
+  `Attesto.MLDSA` closes the port on every exit path and flushes remaining
+  port data and `:EXIT` messages for that port so callers trapping exits do
+  not accumulate stale mailbox messages.
 
 ## [2.38.0] - 2026-12-05
 

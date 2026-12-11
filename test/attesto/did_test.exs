@@ -60,6 +60,21 @@ defmodule Attesto.DidTest do
       assert {:error, :invalid_jwk} =
                Did.resolve("did:jwk:" <> Base.url_encode64(dup_jwk_json, padding: false))
     end
+
+    test "rejects small-order Ed25519 and Ed448 did:jwk keys" do
+      p25519 = Bitwise.bsl(1, 255) - 19
+      p448 = Bitwise.bsl(1, 448) - Bitwise.bsl(1, 224) - 1
+
+      for bytes <- [<<1::little-256>>, <<p25519 - 1::little-256>>, <<0::little-256>>] do
+        jwk = %{"kty" => "OKP", "crv" => "Ed25519", "x" => Base.url_encode64(bytes, padding: false)}
+        assert {:error, :invalid_jwk} = Did.resolve(did_jwk(jwk))
+      end
+
+      for bytes <- [<<1::little-448, 0::8>>, <<p448 - 1::little-448, 0::8>>, <<0::little-448, 0x80::8>>] do
+        jwk = %{"kty" => "OKP", "crv" => "Ed448", "x" => Base.url_encode64(bytes, padding: false)}
+        assert {:error, :invalid_jwk} = Did.resolve(did_jwk(jwk))
+      end
+    end
   end
 
   describe "resolve/2 did:key" do
@@ -117,6 +132,14 @@ defmodule Attesto.DidTest do
 
       assert {:error, :invalid_public_key} =
                Did.resolve(encoded_did_key(<<0x80, 0x24, 2, @p256_p::unsigned-big-size(256)>>))
+    end
+
+    test "rejects small-order Ed25519 did:key values" do
+      assert {:error, :invalid_public_key} =
+               Did.resolve(encoded_did_key(<<0xED, 0x01, 1::little-256>>))
+
+      assert {:error, :invalid_public_key} =
+               Did.resolve(encoded_did_key(<<0xED, 0x01, 0::little-256>>))
     end
   end
 

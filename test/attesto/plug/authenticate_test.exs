@@ -7,9 +7,11 @@ defmodule Attesto.Plug.AuthenticateTest do
   # the module runs serially.
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
   import Plug.Test
 
   alias Attesto.DPoP
+  alias Attesto.MLDSA
   alias Attesto.Plug.Authenticate
   alias Attesto.Plug.OAuthError
   alias Attesto.Plug.ProtectResource
@@ -17,9 +19,14 @@ defmodule Attesto.Plug.AuthenticateTest do
   alias Attesto.Plug.ResourceAuthenticate
   alias Attesto.Plug.ResourceScopes
   alias Attesto.Test.Factory
+  alias Attesto.Test.MldsaFixtures
   alias Attesto.Token
 
   @uri "https://api.example.com/x"
+  @mldsa65_skip_reason if(not MLDSA.supported?("ML-DSA-65") and not MldsaFixtures.require_mldsa?(),
+                         do: "requires OTP with ML-DSA-65 support",
+                         else: false
+                       )
 
   defmodule ErrorTransport do
     @moduledoc false
@@ -873,6 +880,76 @@ defmodule Attesto.Plug.AuthenticateTest do
       end
     end
 
+    @tag skip: @mldsa65_skip_reason
+    test "static config fails at init when post-quantum policy empties dpop_algs", %{config: config} do
+      classical_config = %{config | post_quantum_signatures: false}
+
+      base = [
+        config: classical_config,
+        origin: "https://api.example.com",
+        replay_check: fn _replay_key, _ttl -> :ok end
+      ]
+
+      assert_raise ArgumentError, ~r/:dpop_algs.*post-quantum policy/, fn ->
+        Authenticate.init(Keyword.put(base, :dpop_algs, ["ML-DSA-65"]))
+      end
+
+      opts = Authenticate.init(Keyword.put(base, :dpop_algs, ["ES256", "ML-DSA-65"]))
+      assert Keyword.get(opts, :dpop_algs) == ["ES256", "ML-DSA-65"]
+    end
+
+    @tag skip: @mldsa65_skip_reason
+    test "per-request config fails closed with 401 and logs once without request data when dpop_algs empties", %{
+      config: config
+    } do
+      classical_config = %{config | post_quantum_signatures: false}
+
+      for resolver <- [
+            fn -> classical_config end,
+            {__MODULE__, :config_callback, [classical_config]}
+          ] do
+        opts =
+          Authenticate.init(
+            config: resolver,
+            origin: "https://api.example.com",
+            replay_check: fn _replay_key, _ttl -> :ok end,
+            dpop_algs: ["ML-DSA-65"]
+          )
+
+        secret_token = "secret-token-value-12345"
+
+        req =
+          :get
+          |> conn("/secret-tenant-path")
+          |> Map.put(:scheme, :https)
+          |> Map.put(:host, "api.example.com")
+          |> Map.put(:port, 443)
+          |> Plug.Conn.put_req_header("authorization", "DPoP " <> secret_token)
+          |> Plug.Conn.put_req_header("dpop", "secret-proof-value-67890")
+
+        {response, log} =
+          with_log([level: :error], fn ->
+            Authenticate.call(req, opts)
+          end)
+
+        assert response.status == 401
+        assert response.halted
+        assert response.private.attesto_dpop_algs == nil
+        assert JSON.decode!(response.resp_body)["error"] == "invalid_dpop_proof"
+        assert [challenge] = Plug.Conn.get_resp_header(response, "www-authenticate")
+        assert String.starts_with?(challenge, "DPoP ")
+        assert challenge =~ ~s(error="invalid_dpop_proof")
+        refute challenge =~ "algs="
+        refute challenge =~ "ML-DSA-65"
+
+        matches = Regex.scan(~r/Attesto DPoP algorithm policy left no accepted algorithms/, log)
+        assert length(matches) == 1
+        refute log =~ "secret-tenant-path"
+        refute log =~ secret_token
+        refute log =~ "secret-proof-value-67890"
+      end
+    end
+
     test "DPoP-only mode rejects a valid Bearer token before verification", %{config: config} do
       {:ok, %{access_token: token}} = Token.mint(config, client_principal())
 
@@ -1070,8 +1147,11 @@ defmodule Attesto.Plug.AuthenticateTest do
 
       jwk = JOSE.JWK.generate_key({:ec, "P-256"})
       jkt = JOSE.JWK.thumbprint(jwk)
+      raw_jti = "raw-plug-jti\r\n" <> String.duplicate("a", 80)
       {:ok, %{access_token: token}} = Token.mint(config, client_principal(), dpop_jkt: jkt)
-      {proof, ^jkt} = Factory.dpop_proof(jwk: jwk, htm: "GET", htu: @uri, ath: DPoP.compute_ath(token))
+
+      {proof, ^jkt} =
+        Factory.dpop_proof(jwk: jwk, jti: raw_jti, htm: "GET", htu: @uri, ath: DPoP.compute_ath(token))
 
       conn =
         [{"authorization", "DPoP " <> token}, {"dpop", proof}]
@@ -1080,13 +1160,20 @@ defmodule Attesto.Plug.AuthenticateTest do
           Authenticate.init(
             config: config,
             origin: "https://api.example.com",
-            replay_check: fn _jti, _ttl -> {:error, :replay} end
+            replay_check: fn replay_key, _ttl ->
+              send(test_pid, {:replay_key, replay_key})
+              {:error, :replay}
+            end
           )
         )
 
       assert conn.status == 401
+      assert_received {:replay_key, replay_key}
       assert_received {:replay_event, meta}
-      assert is_binary(meta.jti)
+      assert meta.replay_key == replay_key
+      assert byte_size(meta.replay_key) == 43
+      refute Map.has_key?(meta, :jti)
+      refute meta.replay_key =~ "raw-plug-jti"
     end
 
     # A replay store that is down must not be reported as a bad client.

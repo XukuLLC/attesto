@@ -33,6 +33,13 @@ defmodule Attesto.Introspection do
       `active`+`exp` response, but a record that omits `:data` is malformed and
       is reported inactive.
 
+    * RFC 7662 defines no claim distinguishing a refresh token from an access
+      token: an active refresh token's response omits `aud`, `iss`, `iat`, and
+      `jti` (and omits `token_type` when unbound), and otherwise carries the
+      same members as an access token. A resource server validating tokens via
+      introspection must check that `aud` is present and matches its own
+      identifier so it does not accept a refresh token as an access token.
+
     * Anything else - a malformed token, a forged signature, an expired token,
       or one absent from the store - is reported inactive (`%{"active" => false}`),
       never an error: RFC 7662 §2.2 forbids a token-existence oracle.

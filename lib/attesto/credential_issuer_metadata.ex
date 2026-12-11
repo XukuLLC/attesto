@@ -43,7 +43,7 @@ defmodule Attesto.CredentialIssuerMetadata do
   Configuration maps are normalized to the supported OID4VCI members and
   their nil values are omitted. A `format` is required for every
   configuration. `vct` is additionally required for `dc+sd-jwt` configurations
-  (`draft-ietf-oauth-sd-jwt-vc-26`). `mso_mdoc` requires a non-empty `doctype`
+  (`draft-ietf-oauth-sd-jwt-vc-28`). `mso_mdoc` requires a non-empty `doctype`
   and uses integer COSE identifiers for `credential_signing_alg_values_supported`;
   JWT credential formats use string JOSE algorithm names.
 

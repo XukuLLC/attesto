@@ -94,8 +94,8 @@ defmodule Attesto.MLDSAKeystoreTest do
     if MLDSA.supported?("ML-DSA-44") do
       assert %{status: :healthy, issues: []} = health
     else
-      # The inventory remains parseable on OTP 27/28, but the active signing
-      # probe must report the unavailable primitive instead of claiming health.
+      # The inventory remains parseable when ML-DSA is unavailable in the runtime,
+      # and the active signing probe reports the unavailable primitive instead of claiming health.
       assert %{status: :invalid, issues: [:signing_key_mismatch]} = health
     end
 

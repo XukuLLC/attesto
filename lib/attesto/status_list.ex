@@ -262,35 +262,50 @@ defmodule Attesto.StatusList do
   end
 
   # draft-ietf-oauth-status-list §11.5: a relying party MUST NOT trust an
-  # expired Status List Token. `exp` is optional in the spec, so a token without
-  # one does not expire; when present it is honored with a small clock-skew
-  # leeway. A non-integer `exp` is malformed. Pass `now:`/`leeway:` to override.
+  # expired Status List Token. `exp` and `nbf` are optional; when present, `exp`
+  # (RFC 7519 §4.1.4 / RFC 8392 §3.1.4) and `nbf` (RFC 7519 §4.1.5 / RFC 8392
+  # §3.1.5) are enforced with the same clock-skew leeway as `iat`. Any present
+  # non-integer or negative value is malformed. Pass `now:`/`leeway:` to
+  # override.
   defp check_expiry(claims, opts) do
     now = NumericDate.now(opts, default: :system, invalid_override: :fallback)
     leeway = Keyword.get(opts, :leeway, @expiry_leeway_seconds)
 
-    with :ok <- check_jwt_exp(Map.fetch(claims, "exp"), now, leeway),
-         :ok <- check_jwt_iat(Map.fetch(claims, "iat"), now, leeway, Keyword.get(opts, :require_iat, false)) do
+    with :ok <- check_numeric_date_exp(claims, "exp", now, leeway),
+         :ok <- check_numeric_date_nbf(claims, "nbf", now, leeway),
+         :ok <- check_numeric_date_iat(claims, "iat", now, leeway, Keyword.get(opts, :require_iat, false)) do
       check_optional_ttl(Map.fetch(claims, "ttl"))
     end
   end
 
-  defp check_jwt_exp(:error, _now, _leeway), do: :ok
-
-  defp check_jwt_exp({:ok, exp}, now, leeway) when is_integer(exp) do
-    if NumericDate.not_expired?(exp, now, leeway: leeway), do: :ok, else: {:error, :expired}
+  defp check_numeric_date_exp(claims, key, now, leeway) do
+    case NumericDate.fetch(claims, key, required: false, non_negative: true) do
+      :missing -> :ok
+      {:ok, exp} -> if NumericDate.not_expired?(exp, now, leeway: leeway), do: :ok, else: {:error, :expired}
+      {:error, :invalid} -> {:error, :invalid_status_list}
+    end
   end
 
-  defp check_jwt_exp(_invalid, _now, _leeway), do: {:error, :invalid_status_list}
-
-  defp check_jwt_iat(:error, _now, _leeway, false), do: :ok
-  defp check_jwt_iat(:error, _now, _leeway, true), do: {:error, :invalid_status_list}
-
-  defp check_jwt_iat({:ok, iat}, now, leeway, _require_iat?) when is_integer(iat) do
-    if NumericDate.not_before_reached?(iat, now, skew: leeway), do: :ok, else: {:error, :invalid_status_list}
+  defp check_numeric_date_nbf(claims, key, now, leeway) do
+    case NumericDate.fetch(claims, key, required: false, non_negative: true) do
+      :missing -> :ok
+      {:ok, nbf} -> if NumericDate.not_before_reached?(nbf, now, skew: leeway), do: :ok, else: {:error, :not_yet_valid}
+      {:error, :invalid} -> {:error, :invalid_status_list}
+    end
   end
 
-  defp check_jwt_iat(_invalid, _now, _leeway, _require_iat?), do: {:error, :invalid_status_list}
+  defp check_numeric_date_iat(claims, key, now, leeway, require_iat?) do
+    case NumericDate.fetch(claims, key, required: require_iat?, non_negative: true) do
+      :missing ->
+        :ok
+
+      {:ok, iat} ->
+        if NumericDate.not_before_reached?(iat, now, skew: leeway), do: :ok, else: {:error, :invalid_status_list}
+
+      {:error, _reason} ->
+        {:error, :invalid_status_list}
+    end
+  end
 
   defp check_optional_ttl(:error), do: :ok
   defp check_optional_ttl({:ok, ttl}) when is_integer(ttl) and ttl >= 0, do: :ok
@@ -917,8 +932,9 @@ defmodule Attesto.StatusList do
       now = NumericDate.now(opts, default: :system, invalid_override: :fallback)
       leeway = Keyword.get(opts, :leeway, @expiry_leeway_seconds)
 
-      with :ok <- check_jwt_iat(Map.fetch(claims, 6), now, leeway, true),
-           :ok <- check_jwt_exp(Map.fetch(claims, 4), now, leeway) do
+      with :ok <- check_numeric_date_iat(claims, 6, now, leeway, true),
+           :ok <- check_numeric_date_exp(claims, 4, now, leeway),
+           :ok <- check_numeric_date_nbf(claims, 5, now, leeway) do
         check_optional_ttl(Map.fetch(claims, 65_534))
       end
     end

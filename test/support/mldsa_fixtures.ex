@@ -34,15 +34,15 @@ defmodule Attesto.Test.MldsaFixtures do
 
   @doc """
   True when this Erlang/OTP + OpenSSL runtime is expected to support ML-DSA
-  (OTP 29+ linked with OpenSSL 3.5+). On such runtimes, tests must assert ML-DSA
-  capabilities rather than silently skipping.
+  (OTP 28.5+ linked with OpenSSL 3.5+). On such runtimes, tests must assert
+  ML-DSA capabilities rather than silently skipping.
   """
   def runtime_expected_to_support_mldsa? do
-    otp_major() >= 29 and openssl_lib_supports_mldsa?()
+    otp_supports_mldsa?() and openssl_lib_supports_mldsa?()
   end
 
   @doc """
-  Fails loudly if a capable OTP 29 + OpenSSL 3.5+ runtime fails to report all
+  Fails loudly if a capable OTP 28.5+ + OpenSSL 3.5+ runtime fails to report all
   three RFC 9964 ML-DSA parameter sets.
   """
   def assert_runtime_capability! do
@@ -86,10 +86,27 @@ defmodule Attesto.Test.MldsaFixtures do
     end
   end
 
-  defp otp_major do
-    case Integer.parse(System.otp_release()) do
-      {major, _rest} -> major
-      :error -> 0
+  defp otp_supports_mldsa? do
+    case otp_version_tuple() do
+      {major, _minor} when major >= 29 -> true
+      {28, minor} when minor >= 5 -> true
+      _ -> false
+    end
+  end
+
+  defp otp_version_tuple do
+    release = System.otp_release()
+    version_path = Path.join([:code.root_dir(), "releases", release, "OTP_VERSION"])
+
+    with {:ok, raw} <- File.read(version_path),
+         [_, major_str, minor_str] <- Regex.run(~r/^(\d+)\.(\d+)/, String.trim(raw)) do
+      {String.to_integer(major_str), String.to_integer(minor_str)}
+    else
+      _ ->
+        case Integer.parse(release) do
+          {major, _rest} -> {major, 0}
+          :error -> {0, 0}
+        end
     end
   end
 

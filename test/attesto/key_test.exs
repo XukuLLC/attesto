@@ -2,7 +2,35 @@ defmodule Attesto.KeyTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
-  alias Attesto.Key
+  alias Attesto.{JWS, Key}
+
+  @ed25519_prime Bitwise.bsl(1, 255) - 19
+  @ed25519_order8_y 0x05FC536D880238B13933C6D305ACDFD5F098EFF289F4C345B027B2C28F95E826
+  @ed448_prime Bitwise.bsl(1, 448) - Bitwise.bsl(1, 224) - 1
+
+  defp ed25519_small_order_encodings do
+    sign_bit = Bitwise.bsl(1, 255)
+
+    [
+      <<1::little-256>>,
+      <<@ed25519_prime - 1::little-256>>,
+      <<0::little-256>>,
+      <<sign_bit::little-256>>,
+      <<@ed25519_order8_y::little-256>>,
+      <<@ed25519_order8_y + sign_bit::little-256>>,
+      <<@ed25519_prime - @ed25519_order8_y::little-256>>,
+      <<@ed25519_prime - @ed25519_order8_y + sign_bit::little-256>>
+    ]
+  end
+
+  defp ed448_small_order_encodings do
+    [
+      <<1::little-448, 0::8>>,
+      <<@ed448_prime - 1::little-448, 0::8>>,
+      <<0::little-448, 0::8>>,
+      <<0::little-448, 0x80::8>>
+    ]
+  end
 
   defp public_map(key) do
     {_, jwk_map} = JOSE.JWK.to_public_map(key)
@@ -138,6 +166,58 @@ defmodule Attesto.KeyTest do
         for value <- [prime, sign_bit + 1, sign_bit + prime - 1] do
           encoded = Base.url_encode64(<<value::little-size(size)>>, padding: false)
           assert {:error, :malformed_jwk} = Key.verification_jwk(Map.put(jwk_map, "x", encoded), alg: alg)
+        end
+      end
+    end
+
+    test "refuses every small-order Ed25519 and Ed448 public key encoding" do
+      for bytes <- ed25519_small_order_encodings() do
+        jwk = %{"kty" => "OKP", "crv" => "Ed25519", "x" => Base.url_encode64(bytes, padding: false)}
+
+        for alg <- ["Ed25519", "EdDSA"] do
+          assert {:error, :malformed_jwk} = Key.verification_jwk(jwk, alg: alg)
+        end
+      end
+
+      for bytes <- ed448_small_order_encodings() do
+        jwk = %{"kty" => "OKP", "crv" => "Ed448", "x" => Base.url_encode64(bytes, padding: false)}
+
+        for alg <- ["Ed448", "EdDSA"] do
+          assert {:error, :malformed_jwk} = Key.verification_jwk(jwk, alg: alg)
+        end
+      end
+    end
+
+    test "refuses forged S = 0 JWS signatures under every small-order Edwards key" do
+      ed25519_rs = ed25519_small_order_encodings()
+      header = Base.url_encode64(JSON.encode!(%{"alg" => "Ed25519"}), padding: false)
+
+      for pk <- ed25519_rs do
+        jwk = %{"kty" => "OKP", "crv" => "Ed25519", "x" => Base.url_encode64(pk, padding: false)}
+        candidates = JWS.verification_candidates([jwk], presented_alg: "Ed25519")
+        assert candidates == []
+
+        for i <- 1..16, r <- ed25519_rs do
+          payload = Base.url_encode64(JSON.encode!(%{"sub" => "victim", "n" => i}), padding: false)
+          sig = Base.url_encode64(r <> <<0::256>>, padding: false)
+          jwt = header <> "." <> payload <> "." <> sig
+          assert {:error, :invalid_signature} = JWS.verify_strict(jwt, candidates, accepted_algs: ["Ed25519", "EdDSA"])
+        end
+      end
+
+      ed448_rs = ed448_small_order_encodings()
+      header448 = Base.url_encode64(JSON.encode!(%{"alg" => "Ed448"}), padding: false)
+
+      for pk <- ed448_rs do
+        jwk = %{"kty" => "OKP", "crv" => "Ed448", "x" => Base.url_encode64(pk, padding: false)}
+        candidates = JWS.verification_candidates([jwk], presented_alg: "Ed448")
+        assert candidates == []
+
+        for i <- 1..8, r <- ed448_rs do
+          payload = Base.url_encode64(JSON.encode!(%{"n" => i}), padding: false)
+          sig = Base.url_encode64(r <> <<0::456>>, padding: false)
+          jwt = header448 <> "." <> payload <> "." <> sig
+          assert {:error, :invalid_signature} = JWS.verify_strict(jwt, candidates, accepted_algs: ["Ed448", "EdDSA"])
         end
       end
     end

@@ -325,13 +325,11 @@ defmodule Attesto.RequestObject do
            do: :ok,
            else: {:error, :expired}
 
-      # Lenient JAR behavior intentionally ignores a missing or malformed
-      # optional `exp`; `require_exp` is enforced below in check_lifetime/2.
       :missing ->
         :ok
 
       {:error, :invalid} ->
-        :ok
+        {:error, :expired}
     end
   end
 
@@ -406,18 +404,15 @@ defmodule Attesto.RequestObject do
   end
 
   # RFC 7519 §4.1.5 not-before + RFC 9101 / FAPI Message Signing 2.0 §5.3.1
-  # strict-JAR policy. Whenever `nbf` is present as a NumericDate it must not
-  # be in the future (clock skew tolerated) - a not-yet-valid request object is
-  # rejected even in lenient mode. `require_nbf: true` additionally demands that
-  # `nbf` be present and a non-negative integer NumericDate; a missing or
-  # malformed value (e.g. a string) fails. `max_nbf_age_seconds` bounds how
-  # stale a present `nbf` may be. Defaults (no require, no age bound) leave the
-  # lenient JAR/OIDC §6.1 behaviour intact apart from honouring a present `nbf`.
+  # strict-JAR policy. Any present `nbf` must be a non-negative integer
+  # NumericDate and must not be in the future (clock skew tolerated).
+  # `require_nbf: true` also rejects an omitted `nbf`; `max_nbf_age_seconds`
+  # bounds how old a present `nbf` may be.
   defp check_nbf(claims, opts) do
     case NumericDate.fetch(claims, "nbf", required: false, non_negative: true) do
       {:ok, nbf} -> check_valid_nbf(nbf, opts)
       :missing -> check_optional_nbf(opts)
-      {:error, :invalid} -> check_invalid_nbf(claims, opts)
+      {:error, :invalid} -> {:error, :not_yet_valid}
     end
   end
 
@@ -433,19 +428,6 @@ defmodule Attesto.RequestObject do
     if require_nbf?(opts), do: {:error, :not_yet_valid}, else: :ok
   end
 
-  defp check_invalid_nbf(claims, opts) do
-    if require_nbf?(opts), do: {:error, :not_yet_valid}, else: check_legacy_nbf_age(claims, opts)
-  end
-
-  # Preserve the legacy age-bound behavior for a negative integer: without a
-  # required claim it is otherwise ignored, but an explicit max-age policy
-  # still sees the same raw integer.
-  defp check_legacy_nbf_age(claims, opts) do
-    if nbf_too_old?(Map.get(claims, "nbf"), opts),
-      do: {:error, :not_yet_valid},
-      else: :ok
-  end
-
   defp require_nbf?(opts), do: Keyword.get(opts, :require_nbf, false) == true
 
   defp nbf_in_future?(nbf, opts) when is_integer(nbf) do
@@ -455,8 +437,6 @@ defmodule Attesto.RequestObject do
       skew: @clock_skew_seconds
     )
   end
-
-  defp nbf_in_future?(_nbf, _opts), do: false
 
   defp nbf_too_old?(nbf, opts) when is_integer(nbf) do
     case Keyword.get(opts, :max_nbf_age_seconds) do
@@ -472,8 +452,6 @@ defmodule Attesto.RequestObject do
         false
     end
   end
-
-  defp nbf_too_old?(_nbf, _opts), do: false
 
   # RFC 7519 §4.1.4 expiry + RFC 9101 / FAPI Message Signing 2.0 §5.3.1: under
   # `require_exp: true`, `exp` must be present and a non-negative integer

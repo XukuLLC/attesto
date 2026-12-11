@@ -325,9 +325,12 @@ defmodule Attesto.CIBA do
   `:subject_mismatch`, fail-closed), and optionally `:acr` (the satisfied
   Authentication Context Class Reference; FAPI-CIBA Draft 04 §4.1.1 requires returning
   `acr` when the client requested one), `:scope` (what the user actually
-  granted), a lossless, string-keyed I-JSON `:claims` object (persisted claim
-  numbers are exact-range integers, not floats), and `:auth_time` (unix
-  seconds, default `:now`).
+  granted; a list must be a subset of the requested scope, while omitting
+  `:scope` or passing `nil` grants the full requested scope — contrast
+  `Attesto.DeviceCode.approve/4`, where omitting `:scope` grants `[]`), a
+  lossless, string-keyed I-JSON `:claims` object (persisted claim numbers are
+  exact-range integers, not floats), and `:auth_time` (unix seconds, default
+  `:now`).
 
   Atomic `pending` → `approved`. Returns `{:ok, decision}` with the ping-mode
   notification data (§10.2 - the notification fires on approval and denial

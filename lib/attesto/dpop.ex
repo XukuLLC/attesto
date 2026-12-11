@@ -262,7 +262,7 @@ defmodule Attesto.DPoP do
          :ok <- check_nonce(claims, opts),
          jkt = compute_jkt(jwk),
          replay_key = replay_key(jkt, jti),
-         :ok <- check_replay(replay_key, jti, opts) do
+         :ok <- check_replay(replay_key, opts) do
       {:ok,
        %{
          ath: ath,
@@ -385,6 +385,33 @@ defmodule Attesto.DPoP do
 
       {:ok, _malformed_or_empty} ->
         []
+    end
+  end
+
+  @doc false
+  @spec validate_dpop_algs!(term(), keyword()) :: [String.t()]
+  def validate_dpop_algs!(algorithms, opts \\ []) when is_list(opts) do
+    caller = Keyword.get(opts, :caller, "Attesto.DPoP")
+    post_quantum = Keyword.get(opts, :post_quantum, true)
+
+    if is_list(algorithms) and algorithms != [] and
+         Enum.all?(algorithms, &(is_binary(&1) and &1 != "")) and
+         Enum.uniq(algorithms) == algorithms and
+         allowed_algs(post_quantum: true, accepted_algs: algorithms) == algorithms do
+      case allowed_algs(post_quantum: post_quantum, accepted_algs: algorithms) do
+        [] ->
+          raise ArgumentError,
+                "#{caller}: :dpop_algs enables no runtime-supported " <>
+                  "algorithm under the configured post-quantum policy"
+
+        effective ->
+          effective
+      end
+    else
+      raise ArgumentError,
+            "#{caller}: :dpop_algs must be a non-empty list of " <>
+              "unique, runtime-supported asymmetric DPoP algorithm strings; " <>
+              "got #{inspect(algorithms)}"
     end
   end
 
@@ -623,14 +650,14 @@ defmodule Attesto.DPoP do
     end
   end
 
-  defp check_replay(replay_key, jti, opts) do
+  defp check_replay(replay_key, opts) do
     case Keyword.get(opts, :replay_check) do
       nil ->
         :ok
 
       fun when is_function(fun, 2) ->
-        # The store records the namespaced, opaque `replay_key`; telemetry emits
-        # the raw client `jti` so a repeat can be correlated with the proof.
+        # Both the replay store and telemetry receive the bounded, namespaced
+        # `replay_key` rather than raw client-chosen `jti` bytes.
         case fun.(replay_key, replay_ttl(opts)) do
           :ok ->
             :ok
@@ -639,7 +666,7 @@ defmodule Attesto.DPoP do
             # RFC 9449 §11.1: this proof was captured and replayed, or a
             # client is reusing identifiers it must not. See
             # `Attesto.Telemetry`.
-            Attesto.Telemetry.dpop_replay_detected(jti)
+            Attesto.Telemetry.dpop_replay_detected(replay_key)
             {:error, :replay}
 
           _other ->

@@ -560,10 +560,16 @@ defmodule Attesto.RefreshToken.Rotation do
         :ok
 
       {:error, reason} = error ->
+        presented_client_id =
+          case Attesto.Telemetry.sanitize_client_id(Keyword.get(opts, :client_id)) do
+            {:ok, client_id} -> client_id
+            :error -> nil
+          end
+
         Attesto.Telemetry.refresh_token_client_mismatch(%{
           family_id: record.family_id,
           client_id: record |> Map.get(:data, %{}) |> Map.get(:client_id),
-          presented_client_id: Keyword.get(opts, :client_id),
+          presented_client_id: presented_client_id,
           consumed: Map.get(record, :consumed) == true,
           reason: reason
         })

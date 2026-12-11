@@ -6,7 +6,14 @@ defmodule Attesto.DiscoveryTest do
   alias Attesto.Discovery
   alias Attesto.DPoP
   alias Attesto.Keystore.Static
+  alias Attesto.MLDSA
   alias Attesto.PrincipalKind
+  alias Attesto.Test.MldsaFixtures
+
+  @mldsa65_skip_reason if(not MLDSA.supported?("ML-DSA-65") and not MldsaFixtures.require_mldsa?(),
+                         do: "requires OTP with ML-DSA-65 support",
+                         else: false
+                       )
 
   # A Config whose keystore is never called (Discovery reads only the
   # issuer and token-endpoint path), so no app env is needed.
@@ -218,6 +225,35 @@ defmodule Attesto.DiscoveryTest do
         Discovery.metadata(config(), grant_types_supported: ~w(client_credentials authorization_code refresh_token))
 
       assert meta["grant_types_supported"] == ~w(client_credentials authorization_code refresh_token)
+    end
+
+    test "narrows dpop_signing_alg_values_supported when :dpop_algs is supplied" do
+      default_meta = Discovery.metadata(config())
+      assert default_meta["dpop_signing_alg_values_supported"] == DPoP.allowed_algs()
+
+      narrowed = Discovery.metadata(config(), dpop_algs: ["PS256", "ES256"])
+      assert narrowed["dpop_signing_alg_values_supported"] == ["PS256", "ES256"]
+    end
+
+    test "rejects invalid :dpop_algs policies" do
+      for algorithms <- [nil, [], "PS256", [""], ["PS256", "PS256"], ["HS256"], ["none"], ["UNKNOWN"], [123]] do
+        assert_raise ArgumentError, ~r/:dpop_algs/, fn ->
+          Discovery.metadata(config(), dpop_algs: algorithms)
+        end
+      end
+    end
+
+    @tag skip: @mldsa65_skip_reason
+    test "filters :dpop_algs by post_quantum_signatures and rejects an emptied list" do
+      classical = Discovery.metadata(config(post_quantum_signatures: false), dpop_algs: ["ES256", "ML-DSA-65"])
+      assert classical["dpop_signing_alg_values_supported"] == ["ES256"]
+
+      pq = Discovery.metadata(config(post_quantum_signatures: true), dpop_algs: ["ES256", "ML-DSA-65"])
+      assert pq["dpop_signing_alg_values_supported"] == ["ES256", "ML-DSA-65"]
+
+      assert_raise ArgumentError, ~r/:dpop_algs.*post-quantum policy/, fn ->
+        Discovery.metadata(config(post_quantum_signatures: false), dpop_algs: ["ML-DSA-65"])
+      end
     end
   end
 end

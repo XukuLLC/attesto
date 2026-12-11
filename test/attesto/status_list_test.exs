@@ -108,6 +108,63 @@ defmodule Attesto.StatusListTest do
       assert {:error, :invalid_status_list} = StatusList.verify(token, jwks, now: 1_700_000_000)
     end
 
+    test "enforces nbf with clock-skew leeway and rejects malformed nbf in JWT tokens", %{jwks: jwks} do
+      now = 1_700_000_000
+
+      future = StatusList.sign(TestKeystore, Map.put(valid_claims([0, 1]), "nbf", now + 3600))
+      assert {:error, :not_yet_valid} = StatusList.verify(future, jwks, now: now)
+
+      past_skew = StatusList.sign(TestKeystore, Map.put(valid_claims([0, 1]), "nbf", now + 61))
+      assert {:error, :not_yet_valid} = StatusList.verify(past_skew, jwks, now: now)
+
+      at_skew = StatusList.sign(TestKeystore, Map.put(valid_claims([0, 1]), "nbf", now + 60))
+      assert {:ok, _} = StatusList.verify(at_skew, jwks, now: now)
+
+      custom_nbf = StatusList.sign(TestKeystore, Map.put(valid_claims([0, 1]), "nbf", now + 10))
+      assert {:error, :not_yet_valid} = StatusList.verify(custom_nbf, jwks, now: now, leeway: 5)
+      assert {:ok, _} = StatusList.verify(custom_nbf, jwks, now: now, leeway: 10)
+
+      for bad_nbf <- [(now + 3600) * 1.0, "soon", -1, nil] do
+        malformed = StatusList.sign(TestKeystore, Map.put(valid_claims([0, 1]), "nbf", bad_nbf))
+
+        assert {:error, :invalid_status_list} = StatusList.verify(malformed, jwks, now: now),
+               "expected JWT nbf #{inspect(bad_nbf)} to be rejected"
+      end
+    end
+
+    test "enforces nbf (claim 5) with clock-skew leeway and rejects malformed nbf in CWT tokens", %{jwks: jwks} do
+      now = 1_700_000_000
+      pem = TestKeystore.signing_pem()
+      compressed = [0, 1] |> StatusList.pack(1) |> :zlib.compress()
+
+      sign_cwt = fn extra_claims ->
+        claims =
+          Map.merge(
+            %{
+              2 => @uri,
+              6 => now,
+              4 => now + 600,
+              65_533 => %{"bits" => 1, "lst" => %CBOR.Tag{tag: :bytes, value: compressed}}
+            },
+            extra_claims
+          )
+
+        Attesto.Cose.sign1(pem, CBOR.encode(claims), typ: "statuslist+cwt", tagged: true)
+      end
+
+      assert {:ok, _} = StatusList.verify_cwt(sign_cwt.(%{}), jwks, now: now)
+      assert {:error, :not_yet_valid} = StatusList.verify_cwt(sign_cwt.(%{5 => now + 3600}), jwks, now: now)
+      assert {:error, :not_yet_valid} = StatusList.verify_cwt(sign_cwt.(%{5 => now + 61}), jwks, now: now)
+      assert {:ok, _} = StatusList.verify_cwt(sign_cwt.(%{5 => now + 60}), jwks, now: now)
+      assert {:error, :not_yet_valid} = StatusList.verify_cwt(sign_cwt.(%{5 => now + 10}), jwks, now: now, leeway: 5)
+      assert {:ok, _} = StatusList.verify_cwt(sign_cwt.(%{5 => now + 10}), jwks, now: now, leeway: 10)
+
+      for bad_nbf <- [(now + 3600) * 1.0, "soon", -1, nil] do
+        assert {:error, :invalid_status_list} = StatusList.verify_cwt(sign_cwt.(%{5 => bad_nbf}), jwks, now: now),
+               "expected CWT nbf #{inspect(bad_nbf)} to be rejected"
+      end
+    end
+
     test "rejects a tampered signature", %{jwks: jwks} do
       token = StatusList.issue(TestKeystore, @uri, [0, 1, 0], now: 1_700_000_000)
 

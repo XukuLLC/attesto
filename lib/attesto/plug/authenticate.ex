@@ -149,6 +149,8 @@ if Code.ensure_loaded?(Plug.Conn) do
     alias Attesto.StepUp.Requirement
     alias Attesto.Token
 
+    require Logger
+
     @default_claims_key :attesto_claims
     @default_bearer_methods [:header]
     @supported_bearer_methods [:header, :body]
@@ -235,24 +237,19 @@ if Code.ensure_loaded?(Plug.Conn) do
         :error ->
           :ok
 
-        {:ok, algorithms}
-        when is_list(algorithms) and algorithms != [] ->
-          if Enum.all?(algorithms, &(is_binary(&1) and &1 != "")) and
-               Enum.uniq(algorithms) == algorithms and
-               DPoP.allowed_algs(post_quantum: true, accepted_algs: algorithms) == algorithms do
-            :ok
-          else
-            raise ArgumentError,
-                  "Attesto.Plug.Authenticate: :dpop_algs must be a non-empty list of " <>
-                    "unique, runtime-supported asymmetric DPoP algorithm strings; " <>
-                    "got #{inspect(algorithms)}"
-          end
-
         {:ok, algorithms} ->
-          raise ArgumentError,
-                "Attesto.Plug.Authenticate: :dpop_algs must be a non-empty list of " <>
-                  "unique, runtime-supported asymmetric DPoP algorithm strings; " <>
-                  "got #{inspect(algorithms)}"
+          post_quantum =
+            case Keyword.get(opts, :config) do
+              %Attesto.Config{post_quantum_signatures: enabled} -> enabled
+              _dynamic_or_other -> true
+            end
+
+          DPoP.validate_dpop_algs!(algorithms,
+            caller: "Attesto.Plug.Authenticate",
+            post_quantum: post_quantum
+          )
+
+          :ok
       end
     end
 
@@ -306,23 +303,45 @@ if Code.ensure_loaded?(Plug.Conn) do
     @impl Plug
     def call(conn, opts) do
       config = resolve_config(opts)
-      opts = put_dpop_challenge_algs(opts, config)
 
-      conn =
-        conn
-        |> put_private(:attesto_dpop_algs, Keyword.get(opts, :dpop_algs))
-        |> put_private(:attesto_dpop_required, dpop_required?(opts))
+      case resolve_dpop_challenge_algs(opts, config) do
+        {:ok, opts} ->
+          conn =
+            conn
+            |> put_private(:attesto_dpop_algs, Keyword.get(opts, :dpop_algs))
+            |> put_private(:attesto_dpop_required, dpop_required?(opts))
 
+          authenticate_request(conn, config, opts)
+
+        {:error, :empty_dpop_algs} ->
+          Logger.error("Attesto DPoP algorithm policy left no accepted algorithms")
+          opts = Keyword.delete(opts, :dpop_algs)
+
+          conn =
+            conn
+            |> put_private(:attesto_dpop_algs, nil)
+            |> put_private(:attesto_dpop_required, dpop_required?(opts))
+
+          OAuthError.unauthorized(
+            conn,
+            :dpop,
+            "invalid_dpop_proof",
+            error_opts(opts, maybe_description(opts, :invalid_alg, "DPoP proof verification failed"))
+          )
+      end
+    end
+
+    defp authenticate_request(conn, config, opts) do
       # The DPoP proof is verified before the token (its `jkt` is an input to
       # token verification), but its replay identity is claimed only after - see
       # `verify_dpop_proof/4`. Claiming earlier would let an unauthenticated
       # request write to the replay store.
       with {:ok, scheme, token} <- authorization(conn, opts),
            :ok <- require_dpop_scheme(scheme, opts),
-           {:ok, dpop_jkt, dpop_replay_key, dpop_jti, replay_ttl} <- verify_dpop(conn, scheme, token, config, opts),
+           {:ok, dpop_jkt, dpop_replay_key, replay_ttl} <- verify_dpop(conn, scheme, token, config, opts),
            {:ok, mtls_thumb} <- cert_thumbprint(conn, opts),
            {:ok, claims} <- verify_token(config, token, dpop_jkt, mtls_thumb, opts),
-           :ok <- claim_dpop_jti(dpop_replay_key, dpop_jti, replay_ttl, opts) do
+           :ok <- claim_dpop_jti(dpop_replay_key, replay_ttl, opts) do
         conn = assign(conn, Keyword.get(opts, :claims_key, @default_claims_key), claims)
 
         # RFC 9470 §3: after the token is verified, enforce any route step-up
@@ -608,7 +627,7 @@ if Code.ensure_loaded?(Plug.Conn) do
     defp verify_dpop(conn, :bearer, _token, _config, _opts) do
       case get_req_header(conn, "dpop") do
         [_ | _] -> {:dpop_error, :dpop_scheme_required}
-        _ -> {:ok, nil, nil, nil, nil}
+        _ -> {:ok, nil, nil, nil}
       end
     end
 
@@ -667,12 +686,10 @@ if Code.ensure_loaded?(Plug.Conn) do
         |> put_opt(:allow_http, Keyword.get(opts, :allow_http))
 
       case DPoP.verify_proof(proof, verify_opts) do
-        # Record the namespaced, opaque `replay_key`, not the raw `jti` - see
-        # `Attesto.DPoP`'s replay-identity note. `jkt` still flows out for the
-        # token `cnf.jkt` comparison; the raw `jti` flows out for replay
-        # telemetry only (correlation with the client's proof).
-        {:ok, %{jkt: jkt, replay_key: replay_key, jti: jti, replay_ttl: ttl}} ->
-          {:ok, jkt, replay_key, jti, ttl}
+        # Record and report the bounded, namespaced `replay_key`, not the raw
+        # client-chosen `jti`. `jkt` flows out for the token `cnf.jkt` check.
+        {:ok, %{jkt: jkt, replay_key: replay_key, replay_ttl: ttl}} ->
+          {:ok, jkt, replay_key, ttl}
 
         {:error, reason} ->
           {:dpop_error, reason}
@@ -682,13 +699,12 @@ if Code.ensure_loaded?(Plug.Conn) do
     defp post_quantum_signatures?(%Attesto.Config{post_quantum_signatures: enabled}), do: enabled
     defp post_quantum_signatures?(_custom_verifier_config), do: false
 
-    # Claim the proof's replay identity (the opaque, namespaced `replay_key`),
-    # now that the token behind it is known to be valid. The raw `jti` rides
-    # alongside for replay telemetry only. A Bearer/mTLS request carries no
-    # proof and so has nothing to claim.
-    defp claim_dpop_jti(nil, _jti, _ttl, _opts), do: :ok
+    # Claim the proof's replay identity (the bounded, namespaced `replay_key`)
+    # once the token behind it has verified. A Bearer/mTLS request carries no
+    # proof and has nothing to claim.
+    defp claim_dpop_jti(nil, _ttl, _opts), do: :ok
 
-    defp claim_dpop_jti(replay_key, jti, ttl_seconds, opts) when is_binary(replay_key) do
+    defp claim_dpop_jti(replay_key, ttl_seconds, opts) when is_binary(replay_key) do
       case Keyword.get(opts, :replay_check) do
         fun when is_function(fun, 2) ->
           # The accepted results mirror `Attesto.DPoP.check_replay/2` exactly.
@@ -703,13 +719,10 @@ if Code.ensure_loaded?(Plug.Conn) do
 
             {:error, :replay} ->
               # RFC 9449 §11.1. Emitted here rather than in
-              # `Attesto.DPoP.check_replay/2`, because this plug deliberately
-              # does not hand `:replay_check` to `verify_proof/2` - the claim
-              # is deferred until the token has verified - so the core's
-              # emission point is never reached on this path. Telemetry gets the
-              # raw `jti` (correlation with the client's proof), the store the
-              # opaque `replay_key`.
-              Attesto.Telemetry.dpop_replay_detected(jti)
+              # `Attesto.DPoP.check_replay/2`, because this plug defers the
+              # replay claim until the token has verified. Telemetry receives
+              # the same bounded `replay_key` passed to the replay store.
+              Attesto.Telemetry.dpop_replay_detected(replay_key)
               {:dpop_error, :replay}
 
             _other ->
@@ -974,13 +987,22 @@ if Code.ensure_loaded?(Plug.Conn) do
 
       if accepts_dpop?(opts) do
         config = if Keyword.has_key?(opts, :config), do: resolve_config(opts)
-        put_dpop_challenge_algs(opts, config)
+
+        case resolve_dpop_challenge_algs(opts, config) do
+          {:ok, resolved} ->
+            resolved
+
+          {:error, :empty_dpop_algs} ->
+            raise ArgumentError,
+                  "Attesto.Plug.Authenticate: :dpop_algs enables no runtime-supported " <>
+                    "algorithm under the configured post-quantum policy"
+        end
       else
         Keyword.delete(opts, :dpop_algs)
       end
     end
 
-    defp put_dpop_challenge_algs(opts, config) do
+    defp resolve_dpop_challenge_algs(opts, config) do
       if accepts_dpop?(opts) do
         alg_opts = [post_quantum: post_quantum_signatures?(config)]
 
@@ -990,16 +1012,11 @@ if Code.ensure_loaded?(Plug.Conn) do
             else: alg_opts
 
         case DPoP.allowed_algs(alg_opts) do
-          [] ->
-            raise ArgumentError,
-                  "Attesto.Plug.Authenticate: :dpop_algs enables no runtime-supported " <>
-                    "algorithm under the configured post-quantum policy"
-
-          algorithms ->
-            Keyword.put(opts, :dpop_algs, algorithms)
+          [] -> {:error, :empty_dpop_algs}
+          algorithms -> {:ok, Keyword.put(opts, :dpop_algs, algorithms)}
         end
       else
-        Keyword.delete(opts, :dpop_algs)
+        {:ok, Keyword.delete(opts, :dpop_algs)}
       end
     end
 

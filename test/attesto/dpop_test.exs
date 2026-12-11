@@ -156,6 +156,67 @@ defmodule Attesto.DPoPTest do
       assert {:ok, _result} = DPoP.verify_proof(ed448_proof, base_opts())
     end
 
+    test "rejects small-order Ed25519 and Ed448 proof keys including forged S = 0 proofs" do
+      p25519 = Bitwise.bsl(1, 255) - 19
+      y8 = 0x05FC536D880238B13933C6D305ACDFD5F098EFF289F4C345B027B2C28F95E826
+      sign_bit = Bitwise.bsl(1, 255)
+
+      ed25519_small_order = [
+        <<1::little-256>>,
+        <<p25519 - 1::little-256>>,
+        <<0::little-256>>,
+        <<sign_bit::little-256>>,
+        <<y8::little-256>>,
+        <<y8 + sign_bit::little-256>>,
+        <<p25519 - y8::little-256>>,
+        <<p25519 - y8 + sign_bit::little-256>>
+      ]
+
+      for pk <- ed25519_small_order do
+        jwk = %{"kty" => "OKP", "crv" => "Ed25519", "x" => Base.url_encode64(pk, padding: false)}
+        header = Base.url_encode64(JSON.encode!(build_header(jwk, %{"alg" => "Ed25519"})), padding: false)
+
+        for i <- 1..16, r <- ed25519_small_order do
+          payload =
+            Base.url_encode64(
+              JSON.encode!(build_claims(%{"jti" => "forged-ed25519-#{i}-#{:erlang.phash2(r)}"})),
+              padding: false
+            )
+
+          sig = Base.url_encode64(r <> <<0::256>>, padding: false)
+          proof = header <> "." <> payload <> "." <> sig
+          assert {:error, :invalid_jwk} = DPoP.verify_proof(proof, base_opts())
+        end
+      end
+
+      enable_ed448_support()
+      p448 = Bitwise.bsl(1, 448) - Bitwise.bsl(1, 224) - 1
+
+      ed448_small_order = [
+        <<1::little-448, 0::8>>,
+        <<p448 - 1::little-448, 0::8>>,
+        <<0::little-448, 0::8>>,
+        <<0::little-448, 0x80::8>>
+      ]
+
+      for pk <- ed448_small_order do
+        jwk = %{"kty" => "OKP", "crv" => "Ed448", "x" => Base.url_encode64(pk, padding: false)}
+        header = Base.url_encode64(JSON.encode!(build_header(jwk, %{"alg" => "Ed448"})), padding: false)
+
+        for i <- 1..8, r <- ed448_small_order do
+          payload =
+            Base.url_encode64(
+              JSON.encode!(build_claims(%{"jti" => "forged-ed448-#{i}-#{:erlang.phash2(r)}"})),
+              padding: false
+            )
+
+          sig = Base.url_encode64(r <> <<0::456>>, padding: false)
+          proof = header <> "." <> payload <> "." <> sig
+          assert {:error, :invalid_jwk} = DPoP.verify_proof(proof, base_opts())
+        end
+      end
+    end
+
     test "rejects an explicit Edwards identifier that does not match the embedded curve" do
       enable_ed448_support()
       key = JOSE.JWK.generate_key({:okp, :Ed448})

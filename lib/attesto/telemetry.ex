@@ -101,7 +101,8 @@ defmodule Attesto.Telemetry do
 
     * `:family_id` - the family of the presented token.
     * `:client_id` - the client the token was issued to.
-    * `:presented_client_id` - the client named by the request, or `nil`.
+    * `:presented_client_id` - the client named by the request after
+      `sanitize_client_id/1`, or `nil` when absent or rejected.
     * `:consumed` - `true` when the token had already been rotated.
     * `:reason` - `:client_required` or `:client_mismatch`.
 
@@ -157,9 +158,9 @@ defmodule Attesto.Telemetry do
 
   Metadata:
 
-    * `:jti` - the replayed identifier, emitted unchanged because it is the
-      only handle for correlating repeats. Chosen by the CLIENT, so see
-      "What metadata contains" below before writing it anywhere.
+    * `:replay_key` - the 43-character base64url SHA-256 replay key
+      (`SHA-256(jkt <> ":" <> jti)`), the same identifier the replay store
+      recorded. The client-chosen `jti` itself is not emitted.
 
   ### `[:attesto, :token, :sender_constraint_mismatch]`
 
@@ -182,8 +183,8 @@ defmodule Attesto.Telemetry do
     * `:binding` - `:dpop` or `:mtls`, the constraint that failed.
     * `:reason` - the specific refusal (`:dpop_binding_mismatch` or
       `:mtls_binding_mismatch`).
-    * `:client_id` - the `client_id` claim of the presented token, when it
-      carries one.
+    * `:client_id` - the `client_id` claim of the presented token after
+      `sanitize_client_id/1`, or `nil` when absent or rejected.
 
   ## What metadata contains, and what it does not
 
@@ -192,27 +193,25 @@ defmodule Attesto.Telemetry do
   or DPoP proof appears in metadata, and nothing emitted can be presented to
   obtain anything.
 
-  It does emit selected FIELDS taken from credentials - `jti` is read out of
-  the DPoP proof, `client_id` out of the presented token's claims - and
-  those fields carry whatever their author put in them:
+  It does emit selected fields derived from credentials - `:replay_key` carries
+  the SHA-256 replay key derived from the proof key thumbprint and `jti`,
+  and `:client_id` / `:presented_client_id` are passed through
+  `sanitize_client_id/1` (`nil` when absent or rejected):
 
-    * **`jti` is chosen by the client.** RFC 9449 constrains it only to be
-      a unique string; this verifier additionally caps it at 256 bytes. A
-      client may put anything there, including something that looks like -
-      or is - one of its own credentials, and it is emitted unchanged so
-      repeats can be correlated. A handler that writes metadata to a log
-      is writing a remote party's chosen bytes to that log.
+    * **`replay_key` replaces the raw `jti`.** RFC 9449 constrains the proof
+      `jti` only to be a unique string; the verifier bounds it for both replay
+      storage and telemetry by hashing `jkt <> ":" <> jti` with SHA-256 and
+      encoding the digest as unpadded base64url.
     * **`client_id`, `subject`, and `family_id` come from the host.** They
       are whatever the host's own identifiers are. `subject` in particular
       is usually personal data and falls under whatever retention policy
       covers your logs.
 
-  So treat metadata as untrusted, attacker-influencable input on its way to
-  wherever the handler sends it: escape it, bound it, and do not
-  interpolate it into anything that parses. A client that puts its own live
-  secret in `jti` will have that secret written wherever the handler writes.
+  Treat metadata as untrusted, attacker-influencable input on its way to
+  wherever the handler sends it: escape it for the destination format, bound
+  it, and do not interpolate it into anything that parses.
 
-  **Never use `jti`, `client_id`, `presented_client_id`, `subject`, or `family_id` as metric labels.**
+  **Never use `replay_key`, `client_id`, `presented_client_id`, `subject`, or `family_id` as metric labels.**
   Their values are attacker controlled or have unbounded cardinality, so a
   remote party can create an unbounded number of time series and exhaust the
   metrics backend. Hashing or truncating a value does not bound its cardinality.
@@ -306,19 +305,22 @@ defmodule Attesto.Telemetry do
   @doc false
   @spec refresh_token_reuse_detected(map()) :: :ok
   def refresh_token_reuse_detected(metadata) when is_map(metadata) do
-    emit(@refresh_token_reuse, metadata)
+    emit(@refresh_token_reuse, sanitize_client_id_fields(metadata, [:client_id]))
   end
 
   @doc false
   @spec refresh_token_client_mismatch(map()) :: :ok
   def refresh_token_client_mismatch(metadata) when is_map(metadata) do
-    emit(@refresh_token_client_mismatch, metadata)
+    emit(
+      @refresh_token_client_mismatch,
+      sanitize_client_id_fields(metadata, [:client_id, :presented_client_id])
+    )
   end
 
   @doc false
   @spec refresh_token_rotation_state_failed(map()) :: :ok
   def refresh_token_rotation_state_failed(metadata) when is_map(metadata) do
-    emit(@refresh_token_rotation_state_failure, metadata)
+    emit(@refresh_token_rotation_state_failure, sanitize_client_id_fields(metadata, [:client_id]))
   end
 
   @doc false
@@ -354,8 +356,8 @@ defmodule Attesto.Telemetry do
 
   @doc false
   @spec dpop_replay_detected(String.t()) :: :ok
-  def dpop_replay_detected(jti) when is_binary(jti) do
-    emit(@dpop_replay, %{jti: jti})
+  def dpop_replay_detected(replay_key) when is_binary(replay_key) do
+    emit(@dpop_replay, %{replay_key: replay_key})
   end
 
   @doc false
@@ -364,8 +366,25 @@ defmodule Attesto.Telemetry do
     emit(@sender_constraint_mismatch, %{
       binding: binding,
       reason: reason,
-      client_id: Map.get(claims, "client_id")
+      client_id: sanitize_metadata_client_id(Map.get(claims, "client_id"))
     })
+  end
+
+  defp sanitize_client_id_fields(metadata, keys) do
+    Enum.reduce(keys, metadata, fn key, acc ->
+      if Map.has_key?(acc, key) do
+        Map.update!(acc, key, &sanitize_metadata_client_id/1)
+      else
+        acc
+      end
+    end)
+  end
+
+  defp sanitize_metadata_client_id(value) do
+    case sanitize_client_id(value) do
+      {:ok, sanitized} -> sanitized
+      :error -> nil
+    end
   end
 
   defp safe_client_id_codepoints?(<<>>), do: true

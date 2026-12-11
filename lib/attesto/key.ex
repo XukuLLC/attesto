@@ -41,6 +41,31 @@ defmodule Attesto.Key do
   }
   @ed25519_prime Bitwise.bsl(1, 255) - 19
   @ed448_prime Bitwise.bsl(1, 448) - Bitwise.bsl(1, 224) - 1
+  # RFC 8032 §§5.1.3 and 5.2.3: canonical encodings of the small-order torsion
+  # subgroups — the 8 points of order dividing 8 on Ed25519 (orders 1, 2, 4, 8)
+  # and the 4 points of order dividing 4 on Ed448 (orders 1, 2, 4). Under a
+  # small-order public key A, a signature (R, S) with S = 0 and R in the
+  # torsion subgroup satisfies [S]B = R + [k]A whenever R = -[k]A, so valid
+  # signatures can be forged without a private key. Non-canonical encodings
+  # (y >= p, or sign = 1 when x = 0) are refused separately in
+  # validate_edwards_encoding/4.
+  @ed25519_order8_y 0x05FC536D880238B13933C6D305ACDFD5F098EFF289F4C345B027B2C28F95E826
+  @ed25519_small_order_points MapSet.new([
+                                <<1::little-256>>,
+                                <<@ed25519_prime - 1::little-256>>,
+                                <<0::little-256>>,
+                                <<Bitwise.bsl(1, 255)::little-256>>,
+                                <<@ed25519_order8_y::little-256>>,
+                                <<@ed25519_order8_y + Bitwise.bsl(1, 255)::little-256>>,
+                                <<@ed25519_prime - @ed25519_order8_y::little-256>>,
+                                <<@ed25519_prime - @ed25519_order8_y + Bitwise.bsl(1, 255)::little-256>>
+                              ])
+  @ed448_small_order_points MapSet.new([
+                              <<1::little-448, 0::8>>,
+                              <<@ed448_prime - 1::little-448, 0::8>>,
+                              <<0::little-448, 0::8>>,
+                              <<0::little-448, 0x80::8>>
+                            ])
   @supported_pem_curves [
     {1, 2, 840, 10_045, 3, 1, 7},
     {1, 3, 132, 0, 34},
@@ -109,8 +134,10 @@ defmodule Attesto.Key do
   EC coordinates must have the curve's byte length, be smaller than its
   field prime and satisfy its curve equation (RFC 7518 §6.2.1 and SEC 1 v2
   §3.2.2.1). This applies to P-256, P-384, P-521 and secp256k1. Ed25519 and
-  Ed448 keys must use canonical encodings with `y` below the field prime and
-  the sign bit clear when `x` is zero (RFC 8032 §§5.1.3 and 5.2.3).
+  Ed448 keys must use canonical encodings with `y` below the field prime, the
+  sign bit clear when `x` is zero (RFC 8032 §§5.1.3 and 5.2.3), and must not
+  encode a small-order torsion point (order dividing 8 on Ed25519 or order
+  dividing 4 on Ed448).
   RFC 9964 AKP keys require `alg` and a canonical base64url `pub` of the exact
   ML-DSA parameter-set length; public keys reject `priv`, while private signing
   keys accept only a 32-byte seed in `priv`.
@@ -376,8 +403,10 @@ defmodule Attesto.Key do
     end
   end
 
-  defp validate_public_point(%{"kty" => "EC", "crv" => curve} = jwk_map)
-       when is_map_key(@verification_ec_curves, curve) do
+  @doc false
+  @spec validate_public_point(map()) :: :ok | {:error, :malformed_jwk}
+  def validate_public_point(%{"kty" => "EC", "crv" => curve} = jwk_map)
+      when is_map_key(@verification_ec_curves, curve) do
     {coordinate_bytes, prime, a, b} = Map.fetch!(@verification_ec_curves, curve)
 
     with {:ok, x} <- decode_point_member(jwk_map["x"], coordinate_bytes),
@@ -389,13 +418,23 @@ defmodule Attesto.Key do
     end
   end
 
-  defp validate_public_point(%{"kty" => "OKP", "crv" => "Ed25519"} = jwk_map),
-    do: validate_edwards_encoding(jwk_map["x"], 32, @ed25519_prime)
+  def validate_public_point(%{"kty" => "OKP", "crv" => "Ed25519"} = jwk_map),
+    do: validate_edwards_encoding(jwk_map["x"], :ed25519, 32)
 
-  defp validate_public_point(%{"kty" => "OKP", "crv" => "Ed448"} = jwk_map),
-    do: validate_edwards_encoding(jwk_map["x"], 57, @ed448_prime)
+  def validate_public_point(%{"kty" => "OKP", "crv" => "Ed448"} = jwk_map),
+    do: validate_edwards_encoding(jwk_map["x"], :ed448, 57)
 
-  defp validate_public_point(_jwk_map), do: :ok
+  def validate_public_point(_jwk_map), do: :ok
+
+  @doc false
+  @spec valid_edwards_public_key?(:ed25519 | :ed448, binary()) :: boolean()
+  def valid_edwards_public_key?(:ed25519, bytes) when is_binary(bytes),
+    do: valid_edwards_bytes?(bytes, 32, @ed25519_prime, @ed25519_small_order_points)
+
+  def valid_edwards_public_key?(:ed448, bytes) when is_binary(bytes),
+    do: valid_edwards_bytes?(bytes, 57, @ed448_prime, @ed448_small_order_points)
+
+  def valid_edwards_public_key?(_curve, _bytes), do: false
 
   defp decode_point_member(encoded, size) when is_binary(encoded) and byte_size(encoded) <= div(size + 2, 3) * 4 do
     case Base.url_decode64(encoded, padding: false) do
@@ -413,19 +452,25 @@ defmodule Attesto.Key do
     x < prime and y < prime and rem(y * y - x * x * x - a * x - b, prime) == 0
   end
 
-  defp validate_edwards_encoding(encoded, size, prime) do
-    prefix_bytes = size - 1
-
-    with {:ok, <<prefix::binary-size(^prefix_bytes), sign::1, high_bits::7>>} <- decode_point_member(encoded, size),
-         y = :binary.decode_unsigned(<<prefix::binary, high_bits>>, :little),
-         true <- y < prime,
-         # On both curves, x = 0 gives y² = 1.
-         false <- sign == 1 and y in [1, prime - 1] do
+  defp validate_edwards_encoding(encoded, curve, size) do
+    with {:ok, bytes} <- decode_point_member(encoded, size),
+         true <- valid_edwards_public_key?(curve, bytes) do
       :ok
     else
       _ -> {:error, :malformed_jwk}
     end
   end
+
+  defp valid_edwards_bytes?(bytes, size, prime, small_order_points) when byte_size(bytes) == size do
+    prefix_bytes = size - 1
+    <<prefix::binary-size(^prefix_bytes), sign::1, high_bits::7>> = bytes
+    y = :binary.decode_unsigned(<<prefix::binary, high_bits>>, :little)
+
+    # On both curves, x = 0 gives y² = 1.
+    y < prime and not (sign == 1 and y in [1, prime - 1]) and not MapSet.member?(small_order_points, bytes)
+  end
+
+  defp valid_edwards_bytes?(_bytes, _size, _prime, _small_order_points), do: false
 
   defp from_verification_map(%{"kty" => "AKP"} = jwk_map), do: MLDSA.public_jwk(jwk_map)
 

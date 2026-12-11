@@ -7,7 +7,7 @@ defmodule Attesto.MLDSA do
   RFC 9964 representation and are intentionally rejected.
 
   Cryptographic operations use OTP's `:crypto` ML-DSA support when it is
-  available (OTP 29 with OpenSSL 3.5 or later). Parsing and publishing keys
+  available (OTP 28.5 or later linked to OpenSSL 3.5 or later). Parsing and publishing keys
   remains available on earlier supported OTP releases, while signing and key
   generation/import fail with `{:error, :unsupported}` and `verify/3` returns
   `false`.
@@ -304,12 +304,10 @@ defmodule Attesto.MLDSA do
   end
 
   defp openssl(executable, arguments) do
-    case System.cmd(executable, arguments, stderr_to_stdout: true) do
-      {_output, 0} -> :ok
-      {_output, _status} -> {:error, :generation_failed}
+    case Attesto.OpenSSLPort.run(executable, arguments, timeout: 15_000) do
+      {:ok, 0} -> :ok
+      _other -> {:error, :generation_failed}
     end
-  rescue
-    _error -> {:error, :generation_failed}
   end
 
   # Set the private output's mode while it is still empty. OpenSSL truncates

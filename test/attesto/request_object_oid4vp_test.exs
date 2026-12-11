@@ -58,7 +58,14 @@ defmodule Attesto.RequestObjectOid4vpTest do
           {Map.delete(claims(), "aud"), :invalid_audience},
           {Map.put(claims(), "aud", "other"), :invalid_audience},
           {Map.put(claims(), "exp", @now), :expired},
-          {Map.put(claims(), "iat", @now + 1000), :not_yet_valid}
+          {Map.put(claims(), "exp", (@now - 10) * 1.0), :expired},
+          {Map.put(claims(), "exp", "later"), :expired},
+          {Map.put(claims(), "exp", -1), :expired},
+          {Map.put(claims(), "nbf", (@now + 3600) * 1.0), :not_yet_valid},
+          {Map.put(claims(), "nbf", Integer.to_string(@now + 3600)), :not_yet_valid},
+          {Map.put(claims(), "nbf", -1), :not_yet_valid},
+          {Map.put(claims(), "iat", @now + 1000), :not_yet_valid},
+          {Map.put(claims(), "iat", @now * 1.0), :not_yet_valid}
         ] do
       assert {:error, ^expected} = RequestObject.verify(sign(context.key, request), context.public, options())
     end

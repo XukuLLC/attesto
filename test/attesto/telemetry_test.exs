@@ -951,6 +951,25 @@ defmodule Attesto.TelemetryTest do
 
       assert {:ok, _} = RefreshToken.rotate(RefreshStore.ETS, t1, client_id: "oc_client")
     end
+
+    test "sanitizes oversized and control-character presented_client_id values to nil" do
+      {:ok, %{token: t0}} =
+        RefreshToken.issue(RefreshStore.ETS, %{subject: "usr_79", client_id: "oc_client", scope: ["documents.read"]})
+
+      for bad_client_id <- [
+            String.duplicate("x", 257),
+            "evil\r\nforged=true",
+            "evil\u202Eclient"
+          ] do
+        assert {:error, :client_mismatch} =
+                 RefreshToken.rotate(RefreshStore.ETS, t0, client_id: bad_client_id)
+
+        assert_received {:telemetry, [:attesto, :refresh_token, :client_mismatch], _measurements, metadata}
+        assert metadata.client_id == "oc_client"
+        assert metadata.presented_client_id == nil
+        assert metadata.reason == :client_mismatch
+      end
+    end
   end
 
   describe "[:attesto, :refresh_token, :reuse_detected]" do
@@ -1214,7 +1233,8 @@ defmodule Attesto.TelemetryTest do
   describe "[:attesto, :dpop, :replay_detected]" do
     test "fires when the replay check refuses a jti" do
       jwk = JOSE.JWK.generate_key({:ec, "P-256"})
-      {proof, _jkt} = Factory.dpop_proof(jwk: jwk, htm: "GET", htu: "https://api.example.com/x")
+      raw_jti = "raw-replay\r\n" <> String.duplicate("j", 80)
+      {proof, jkt} = Factory.dpop_proof(jwk: jwk, jti: raw_jti, htm: "GET", htu: "https://api.example.com/x")
 
       assert {:error, :replay} =
                Attesto.DPoP.verify_proof(proof,
@@ -1225,7 +1245,10 @@ defmodule Attesto.TelemetryTest do
 
       assert_received {:telemetry, [:attesto, :dpop, :replay_detected], measurements, metadata}
       assert is_integer(measurements.system_time)
-      assert is_binary(metadata.jti)
+      expected = :sha256 |> :crypto.hash(jkt <> ":" <> raw_jti) |> Base.url_encode64(padding: false)
+      assert metadata.replay_key == expected
+      refute Map.has_key?(metadata, :jti)
+      refute metadata.replay_key =~ "raw-replay"
     end
 
     test "a first-use proof emits nothing" do
@@ -1308,6 +1331,20 @@ defmodule Attesto.TelemetryTest do
 
       assert_received {:telemetry, [:attesto, :token, :sender_constraint_mismatch], _, metadata}
       refute inspect(metadata) =~ token
+    end
+
+    test "sanitizes oversized and control-character client_id claims to nil", %{config: config} do
+      bound = JOSE.JWK.thumbprint(JOSE.JWK.generate_key({:ec, "P-256"}))
+      other = JOSE.JWK.thumbprint(JOSE.JWK.generate_key({:ec, "P-256"}))
+
+      for bad_client_id <- [String.duplicate("c", 257), "bad\nclient_id"] do
+        {:ok, %{access_token: token}} =
+          Token.mint(config, put_in(principal(), [:claims, "client_id"], bad_client_id), dpop_jkt: bound)
+
+        assert {:error, :dpop_binding_mismatch} = Token.verify(config, token, dpop_jkt: other)
+        assert_received {:telemetry, [:attesto, :token, :sender_constraint_mismatch], _, metadata}
+        assert metadata.client_id == nil
+      end
     end
   end
 

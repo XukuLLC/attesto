@@ -27,22 +27,53 @@ reporting an issue.
 ## Runtime floor
 
 Every outbound TLS connection a host makes for this package (JWKS, OpenID
-Federation entity statements, status lists, and the targets
-`Attesto.OutboundTarget` pins) rides Erlang/OTP `ssl`. Two 2026 OTP advisories
-let a TLS client skip server authentication: CVE-2026-55953 (TLS 1.2 and DTLS
-client accepts an unoffered anonymous cipher suite; fixed in OTP 27.3.4.15,
-28.5.0.4, 29.0.4) and CVE-2026-89422 (TLS 1.3 client skips server
-authentication on an unsolicited `pre_shared_key` extension; fixed in OTP
-27.3.4.18, 28.5.0.7, 29.1.1). Run this package on OTP 27.3.4.19, 28.5.0.8, or
-29.1.2 or later, which also carry the October 2026 `ssl` and `inets` fixes.
-OTP 26 has received no security patches since OTP 29.0 shipped.
+Federation entity statements, status lists fetched through
+`Attesto.StatusList.fetch/3` and `Attesto.PinnedHTTP`, and the targets
+`Attesto.OutboundTarget` pins) rides Erlang/OTP `ssl`. Certificate path
+validation in `Attesto.X509.verify/2` — including `x5c` validation in
+`Attesto.SdJwtVc` and `Attesto.StatusList`, and `x5chain` validation in
+`Attesto.Mdoc` and `Attesto.StatusList` — calls
+`:public_key.pkix_path_validation/3`.
+
+Two earlier 2026 OTP advisories let a TLS client skip server authentication:
+CVE-2026-55953 (TLS 1.2 and DTLS client accepts an unoffered anonymous cipher
+suite; fixed in OTP 27.3.4.15, 28.5.0.4, 29.0.4) and CVE-2026-89422 (TLS 1.3
+client skips server authentication on an unsolicited `pre_shared_key`
+extension; fixed in OTP 27.3.4.18, 28.5.0.7, 29.1.1).
+
+Five December 2026 OTP advisories affect `public_key`, `ssl`, and `inet_drv`
+(fixed in OTP 27.3.4.21, 28.5.0.10, and 29.2):
+
+- CVE-2026-129343 (GHSA-c27v-55x7-wfvf, critical): `public_key`
+  `pkix_path_validation` computes permitted name-constraint subtree
+  intersections incorrectly, allowing a leaf certificate to carry a `dNSName`,
+  `URI`, or `rfc822Name` that a subordinate CA does not permit. Affects
+  `Attesto.X509.verify/2` and OTP `ssl` TLS client-certificate verification.
+- CVE-2026-130425 (GHSA-89j7-9chq-5cc9): `public_key` takes the signature
+  algorithm of a certificate, CRL, or OCSP response from the outer unsigned
+  `signatureAlgorithm` field without checking it against the signed field or
+  the issuer key (EdDSA, ML-DSA, and SLH-DSA issuers).
+- CVE-2026-123639 (GHSA-2h93-86rm-vw2c): `ssl` builds candidate paths from
+  unordered or extra peer certificates with a quadratic number of signature
+  verifications before any trust decision, affecting outbound TLS clients and
+  servers requesting client certificates.
+- CVE-2026-128875 (GHSA-2vvw-vjfq-f59r): heap buffer overflow in `inet_drv`
+  TCP packet parsing with `{read_ahead, false}` and `asn1`, `line`, or `http`
+  packet modes. No fix exists for OTP 26.
+- CVE-2026-133565 (GHSA-jg9p-6p65-g6mj): `{packet, 4}` length wrap exposes VM
+  memory when `packet_size` is near `UINT_MAX`.
+
+Run this package on OTP 27.3.4.21, 28.5.0.10, or 29.2 or later, which also
+carry the October 2026 `ssl` and `inets` fixes. OTP 26 has received no security
+patches since OTP 29.0 shipped.
 
 ## Post-quantum deployment posture
 
-For new deployments, prefer a fully patched OTP 29 runtime linked to OpenSSL
-3.5 or later, TLS 1.3, and the RFC 10024 `X25519MLKEM768` hybrid group with a
-tested classical fallback. This improves TLS key establishment; it does not
-upgrade certificate authentication or application-layer signatures.
+For new deployments, prefer a fully patched OTP 28.5+ (28.5.0.10+) or OTP 29
+(29.2+) runtime linked to OpenSSL 3.5 or later, TLS 1.3, and the RFC 10024
+`X25519MLKEM768` hybrid group with a tested classical fallback. This improves
+TLS key establishment; it does not upgrade certificate authentication or
+application-layer signatures.
 
 Use `mix attesto.crypto.audit` to inventory the effective runtime. RFC 9964
 ML-DSA support is opt-in and must not be added to the FAPI 2.0 algorithm

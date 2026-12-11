@@ -1,6 +1,6 @@
 defmodule Attesto.SdJwtVc do
   @moduledoc """
-  SD-JWT-based Verifiable Digital Credentials (SD-JWT VC), `draft-ietf-oauth-sd-jwt-vc-26`.
+  SD-JWT-based Verifiable Digital Credentials (SD-JWT VC), `draft-ietf-oauth-sd-jwt-vc-28`.
 
   The IETF profile of `Attesto.SdJwt` used by the EUDI wallet stack (and its
   High-Assurance Interoperability Profile, HAIP): an SD-JWT whose Issuer-signed
@@ -38,22 +38,24 @@ defmodule Attesto.SdJwtVc do
 
   alias Attesto.{JWS, MapParams, NumericDate, SdJwt, StatusList, X509}
 
-  # draft-ietf-oauth-sd-jwt-vc-26: `dc+sd-jwt` only (stop emitting and accepting `vc+sd-jwt`).
+  # draft-ietf-oauth-sd-jwt-vc-28: `dc+sd-jwt` only (stop emitting and accepting `vc+sd-jwt`).
   @typ "dc+sd-jwt"
   @accepted_typ ["dc+sd-jwt"]
   @clock_skew_seconds NumericDate.default_clock_skew_seconds()
   @max_issuer_segment_bytes 256 * 1_024
 
-  # Registered SD-JWT VC claims MUST always be visible: a holder must not be
-  # able to strip `cnf` (defeats holder-binding) or `status` (defeats
-  # revocation) by simply omitting the Disclosure, nor any of the other
-  # issuer-controlled claims. Subtracted from the effective disclosable list
-  # below regardless of whether it came from `:disclosable` or the default.
-  @issuance_visible_claim_names ~w(iss vct cnf status iat exp nbf sub)
+  # Registered SD-JWT VC claims MUST remain visible in the Issuer-signed JWT
+  # (`draft-ietf-oauth-sd-jwt-vc-28` §2.2.2.3) so a holder cannot omit `cnf`,
+  # `status`, `vct#integrity`, `aka_vcts`, or other issuer-controlled claims.
+  # `issue/2` also keeps `iat` and `sub` visible. Subtracted from the effective
+  # disclosable list regardless of whether it came from `:disclosable` or the
+  # default.
+  @issuance_visible_claim_names ~w(iss nbf exp cnf vct vct#integrity aka_vcts status iat sub)
 
-  # SD-JWT VC permits `sub` and `iat` to be selectively disclosed. The other
-  # profile claims must remain in the Issuer-signed JWT when present.
-  @verification_visible_claim_names ~w(iss vct cnf status exp nbf)
+  # SD-JWT VC (`draft-ietf-oauth-sd-jwt-vc-28` §2.2.2.3) forbids selectively
+  # disclosing these claims or any of their subclaims, while permitting `sub`
+  # and `iat` to be selectively disclosed.
+  @verification_visible_claim_names ~w(iss nbf exp cnf vct vct#integrity aka_vcts status)
 
   @type verified :: %{
           claims: map(),
@@ -101,9 +103,11 @@ defmodule Attesto.SdJwtVc do
     * `:claims` - the credential subject claims (a map). Defaults to `%{}`.
     * `:disclosable` - which of those claim names to make selectively
       disclosable. Defaults to all of `:claims`. Registered claims
-      (`iss`/`vct`/`cnf`/`status`/`iat`/`exp`/`nbf`/`sub`) are never made
-      disclosable even if listed here - they always remain visible, so a
-      holder cannot strip holder-binding (`cnf`) or a status reference.
+      (`iss`/`nbf`/`exp`/`cnf`/`vct`/`vct#integrity`/`aka_vcts`/`status`/`iat`/`sub`)
+      are never made disclosable even if listed here - they always remain
+      visible, so a holder cannot strip holder-binding (`cnf`), type-metadata
+      integrity (`vct#integrity`), additional credential types (`aka_vcts`), or
+      a status reference.
     * `:cnf` - the holder key-binding confirmation (RFC 7800), e.g.
       `%{"jwk" => holder_public_jwk}`. Included for later Key Binding.
     * `:status` - a Token Status List reference map, typically built with
@@ -112,7 +116,7 @@ defmodule Attesto.SdJwtVc do
     * `:now` - clock reference for a defaulted `:iat`.
     * `:kid` - JOSE `kid` header. `:sd_alg` - SD hashing algorithm.
     * `:typ` - the SD-JWT VC media type stamped in the JOSE `typ` header;
-      must be `"dc+sd-jwt"` (`draft-ietf-oauth-sd-jwt-vc-26`). Defaults to
+      must be `"dc+sd-jwt"` (`draft-ietf-oauth-sd-jwt-vc-28`). Defaults to
       `"dc+sd-jwt"`.
     * `:x5c` - the issuer X.509 certificate chain (RFC 7515 §4.1.6): a non-empty
       list of base64 DER certificate strings, stamped in the JOSE `x5c` header so
@@ -186,7 +190,7 @@ defmodule Attesto.SdJwtVc do
     end
   end
 
-  # draft-ietf-oauth-sd-jwt-vc-26 mandates `typ: "dc+sd-jwt"`.
+  # draft-ietf-oauth-sd-jwt-vc-28 mandates `typ: "dc+sd-jwt"`.
   defp issue_typ!(nil), do: @typ
   defp issue_typ!(typ) when typ in @accepted_typ, do: typ
 
@@ -306,7 +310,7 @@ defmodule Attesto.SdJwtVc do
       {:ok, signed_claims} ->
         disclosed_registered? =
           Enum.any?(@verification_visible_claim_names, fn claim ->
-            Map.has_key?(base.claims, claim) and not Map.has_key?(signed_claims, claim)
+            Map.fetch(base.claims, claim) !== Map.fetch(signed_claims, claim)
           end)
 
         if disclosed_registered?, do: {:error, :disclosed_registered_claim}, else: :ok

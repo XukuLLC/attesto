@@ -1,11 +1,17 @@
 defmodule Attesto.X509.CompositeMLDSA do
   @moduledoc false
 
+  alias Attesto.Key
+  alias Attesto.OpenSSLPort
+  alias Attesto.X509
+
   require Record
 
   @records Record.extract_all(from_lib: "public_key/include/public_key.hrl")
   Record.defrecordp(:certificate, :Certificate, @records[:Certificate])
   Record.defrecordp(:tbs_certificate, :TBSCertificate, @records[:TBSCertificate])
+  Record.defrecordp(:otp_certificate, :OTPCertificate, @records[:OTPCertificate])
+  Record.defrecordp(:otp_tbs_certificate, :OTPTBSCertificate, @records[:OTPTBSCertificate])
 
   Record.defrecordp(
     :subject_public_key_info,
@@ -125,8 +131,8 @@ defmodule Attesto.X509.CompositeMLDSA do
          true <- valid_traditional_signature?(metadata, traditional_signature) do
       representative = message_representative(metadata, message, context)
 
-      verify_mldsa(metadata, representative, mldsa_signature, mldsa_public, openssl, openssl_deadline()) and
-        verify_traditional(metadata, representative, traditional_signature, traditional_public)
+      verify_traditional(metadata, representative, traditional_signature, traditional_public) and
+        verify_mldsa(metadata, representative, mldsa_signature, mldsa_public, openssl, openssl_deadline())
     else
       _ -> false
     end
@@ -221,6 +227,35 @@ defmodule Attesto.X509.CompositeMLDSA do
     end
   end
 
+  @doc false
+  @spec classical_certificate(binary()) :: {:ok, inspected_certificate()} | :error
+  def classical_certificate(der) when is_binary(der) do
+    plain = :public_key.pkix_decode_cert(der, :plain)
+
+    with {:ok, tbs_der} <- certificate_tbs_der(der),
+         {:ok, self_issued?} <- self_issued?(der) do
+      {:ok,
+       %{
+         der: der,
+         surrogate: der,
+         changed?: false,
+         self_issued?: self_issued?,
+         subject: :classical,
+         signature: :classical,
+         tbs_der: tbs_der,
+         plain: plain
+       }}
+    else
+      _ -> :error
+    end
+  rescue
+    _ -> :error
+  catch
+    _, _ -> :error
+  end
+
+  def classical_certificate(_der), do: :error
+
   @spec validate_path(binary(), [binary()], String.t()) ::
           {:ok, binary(), [binary()], MapSet.t(binary())} | :error
   def validate_path(anchor, path_to_leaf, openssl) when is_binary(openssl) and openssl != "" do
@@ -235,8 +270,21 @@ defmodule Attesto.X509.CompositeMLDSA do
   def validate_path(anchor, path_to_leaf, openssl, deadline)
       when is_binary(openssl) and openssl != "" and is_integer(deadline) do
     with {:ok, anchor_info} <- inspect_certificate(anchor),
-         {:ok, path_infos} <- inspect_all(path_to_leaf),
-         :ok <- validate_child_signatures(path_infos, anchor_info, openssl, deadline),
+         {:ok, path_infos} <- inspect_all(path_to_leaf) do
+      validate_inspected_path(anchor_info, path_infos, openssl, deadline)
+    else
+      _ -> :error
+    end
+  end
+
+  def validate_path(_anchor, _path_to_leaf, _openssl, _deadline), do: :error
+
+  @doc false
+  @spec validate_inspected_path(inspected_certificate(), [inspected_certificate()], String.t(), integer()) ::
+          {:ok, binary(), [binary()], MapSet.t(binary())} | :error
+  def validate_inspected_path(anchor_info, path_infos, openssl, deadline)
+      when is_map(anchor_info) and is_list(path_infos) and is_binary(openssl) and openssl != "" and is_integer(deadline) do
+    with :ok <- validate_child_signatures(path_infos, anchor_info, openssl, deadline),
          :ok <- validate_self_signed_anchor(anchor_info, path_infos, openssl, deadline) do
       waived =
         path_infos
@@ -250,7 +298,7 @@ defmodule Attesto.X509.CompositeMLDSA do
     end
   end
 
-  def validate_path(_anchor, _path_to_leaf, _openssl, _deadline), do: :error
+  def validate_inspected_path(_anchor_info, _path_infos, _openssl, _deadline), do: :error
 
   defp inspect_all(certificates) do
     Enum.reduce_while(certificates, {:ok, []}, fn der, {:ok, acc} ->
@@ -276,13 +324,14 @@ defmodule Attesto.X509.CompositeMLDSA do
     _, _ -> :error
   end
 
-  # path_infos is leaf first. Each certificate is verified with the next
-  # certificate's subject key, or with the selected anchor at the top.
+  # path_infos is leaf first. Verify from the trust anchor down to the leaf so
+  # an untrusted top link fails before any attacker-controlled internal link.
   defp validate_child_signatures(path_infos, anchor_info, openssl, deadline) do
     issuers = tl(path_infos ++ [anchor_info]) ++ [anchor_info]
 
     path_infos
     |> Enum.zip(issuers)
+    |> Enum.reverse()
     |> Enum.reduce_while(:ok, fn {child, issuer}, :ok ->
       if signature_compatible?(child.signature, issuer.subject) and
            (not child.changed? or verify_original_signature(child, issuer, openssl, deadline)) do
@@ -323,17 +372,17 @@ defmodule Attesto.X509.CompositeMLDSA do
        ) do
     message = message_representative(metadata, cert.tbs_der, "")
 
-    verify_mldsa(metadata, message, mldsa_signature, mldsa_public, openssl, deadline) and
-      verify_traditional(metadata, message, traditional_signature, traditional_public)
+    verify_traditional(metadata, message, traditional_signature, traditional_public) and
+      verify_mldsa(metadata, message, mldsa_signature, mldsa_public, openssl, deadline)
   end
 
   defp verify_original_signature(
          %{signature: :classical, plain: plain, tbs_der: tbs_der},
-         %{subject: :classical, plain: issuer_plain},
+         %{subject: :classical} = issuer,
          _openssl,
          _deadline
        ) do
-    verify_classical_signature(plain, tbs_der, issuer_plain)
+    verify_classical_signature(plain, tbs_der, issuer)
   end
 
   defp verify_original_signature(_cert, _issuer, _openssl, _deadline), do: false
@@ -404,8 +453,8 @@ defmodule Attesto.X509.CompositeMLDSA do
     byte_size(encoded) == bytes and curve in :crypto.supports(:curves) and valid_ec_point?(curve, encoded)
   end
 
-  defp valid_traditional_public_key?({:algorithm, _, _, _, _, {:eddsa, _curve, bytes, _signature_bytes}}, encoded),
-    do: byte_size(encoded) == bytes
+  defp valid_traditional_public_key?({:algorithm, _, _, _, _, {:eddsa, curve, bytes, _signature_bytes}}, encoded),
+    do: byte_size(encoded) == bytes and Key.valid_edwards_public_key?(curve, encoded)
 
   defp valid_traditional_public_key?(_metadata, _encoded), do: false
 
@@ -422,14 +471,36 @@ defmodule Attesto.X509.CompositeMLDSA do
     _, _ -> false
   end
 
-  defp valid_ec_point?(curve, encoded) do
-    _shared = :crypto.compute_key(:ecdh, encoded, :crypto.generate_key(:ecdh, curve) |> elem(1), curve)
-    true
+  defp valid_ec_point?(curve, <<4, coordinates::binary>>) do
+    # All supported RFC 10073 ECDSA curves are prime-field short Weierstrass
+    # curves with cofactor 1. Every affine (x, y) in [0, p - 1]^2 satisfying
+    # y^2 = x^3 + ax + b (mod p) is a valid non-infinity point in the subgroup.
+    with {{:prime_field, prime_bytes}, {a_bytes, b_bytes, _seed}, _base, _order, cofactor} <-
+           :crypto.ec_curve(curve),
+         1 <- decode_cofactor(cofactor),
+         coord_size = byte_size(prime_bytes),
+         true <- byte_size(coordinates) == 2 * coord_size do
+      <<x_bytes::binary-size(^coord_size), y_bytes::binary-size(^coord_size)>> = coordinates
+      p = :binary.decode_unsigned(prime_bytes)
+      a = :binary.decode_unsigned(a_bytes)
+      b = :binary.decode_unsigned(b_bytes)
+      x = :binary.decode_unsigned(x_bytes)
+      y = :binary.decode_unsigned(y_bytes)
+      x < p and y < p and rem(y * y, p) == rem(x * x * x + a * x + b, p)
+    else
+      _ -> false
+    end
   rescue
     _ -> false
   catch
     _, _ -> false
   end
+
+  defp valid_ec_point?(_curve, _encoded), do: false
+
+  defp decode_cofactor(cofactor) when is_binary(cofactor), do: :binary.decode_unsigned(cofactor)
+  defp decode_cofactor(cofactor) when is_integer(cofactor), do: cofactor
+  defp decode_cofactor(_cofactor), do: 0
 
   defp valid_traditional_signature?({:algorithm, _, _, _, _, {:rsa_pss, bits, _, _}}, signature),
     do: byte_size(signature) == div(bits, 8)
@@ -530,57 +601,14 @@ defmodule Attesto.X509.CompositeMLDSA do
     end
   end
 
-  defp executable?(openssl), do: not is_nil(resolve_executable(openssl))
+  defp executable?(openssl), do: OpenSSLPort.executable?(openssl)
 
   defp run_openssl(openssl, arguments, deadline) do
-    case {resolve_executable(openssl), before_deadline?(deadline)} do
-      {executable, true} when is_binary(executable) ->
-        port =
-          Port.open({:spawn_executable, String.to_charlist(executable)}, [
-            :binary,
-            :exit_status,
-            :use_stdio,
-            :stderr_to_stdout,
-            args: Enum.map(arguments, &String.to_charlist/1)
-          ])
-
-        per_process_deadline = System.monotonic_time(:millisecond) + @openssl_timeout
-        collect_port(port, min(deadline, per_process_deadline), 0)
-
-      _ ->
-        {:error, :unsupported}
-    end
-  rescue
-    _ -> {:error, :unsupported}
-  catch
-    _, _ -> {:error, :unsupported}
-  end
-
-  defp collect_port(port, deadline, output_bytes) do
-    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
-
-    receive do
-      {^port, {:data, output}} when output_bytes + byte_size(output) <= @max_openssl_output ->
-        collect_port(port, deadline, output_bytes + byte_size(output))
-
-      {^port, {:data, _oversized}} ->
-        Port.close(port)
-        {:error, :output_limit}
-
-      {^port, {:exit_status, status}} ->
-        {:ok, status}
-    after
-      remaining ->
-        Port.close(port)
-        {:error, :timeout}
-    end
-  end
-
-  defp resolve_executable(openssl) do
-    case Path.type(openssl) do
-      :absolute -> if File.regular?(openssl), do: openssl
-      _relative -> System.find_executable(openssl)
-    end
+    OpenSSLPort.run(openssl, arguments,
+      deadline: deadline,
+      timeout: @openssl_timeout,
+      max_output: @max_openssl_output
+    )
   end
 
   defp openssl_deadline, do: System.monotonic_time(:millisecond) + @openssl_timeout
@@ -778,20 +806,27 @@ defmodule Attesto.X509.CompositeMLDSA do
   defp hash_oid(:sha256), do: @sha256_oid
   defp hash_oid(:sha384), do: @sha384_oid
 
-  defp verify_classical_signature(plain, tbs_der, issuer_plain) do
+  defp verify_classical_signature(plain, tbs_der, issuer) do
     {:ok, {_tag, oid, parameters}} =
       signature_algorithm(certificate(plain, :signatureAlgorithm), [
         :AlgorithmIdentifier,
         :Certificate_algorithmIdentifier
       ])
 
-    signature = certificate(plain, :signature)
-    issuer_tbs = certificate(issuer_plain, :tbsCertificate)
-    issuer_spki = tbs_certificate(issuer_tbs, :subjectPublicKeyInfo)
-    issuer_der = :public_key.der_encode(:SubjectPublicKeyInfo, issuer_spki)
-    issuer_key = :public_key.pem_entry_decode({:SubjectPublicKeyInfo, issuer_der, :not_encrypted})
+    issuer_otp = :public_key.pkix_decode_cert(issuer.surrogate, :otp)
+    issuer_otp_spki = issuer_otp |> otp_certificate(:tbsCertificate) |> otp_tbs_certificate(:subjectPublicKeyInfo)
 
-    do_verify_classical_signature(oid, parameters, tbs_der, signature, issuer_key)
+    if X509.signature_oid_compatible_with_spki?(oid, issuer_otp_spki) do
+      signature = certificate(plain, :signature)
+      issuer_tbs = certificate(issuer.plain, :tbsCertificate)
+      issuer_spki = tbs_certificate(issuer_tbs, :subjectPublicKeyInfo)
+      issuer_der = :public_key.der_encode(:SubjectPublicKeyInfo, issuer_spki)
+      issuer_key = :public_key.pem_entry_decode({:SubjectPublicKeyInfo, issuer_der, :not_encrypted})
+
+      do_verify_classical_signature(oid, parameters, tbs_der, signature, issuer_key)
+    else
+      false
+    end
   rescue
     _ -> false
   catch

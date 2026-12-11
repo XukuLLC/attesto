@@ -23,6 +23,59 @@ defmodule Attesto.X509Test do
     assert verified.authority_key_identifiers == [Base.url_encode64(<<255, 1, 2>>, padding: false)]
   end
 
+  test "computes authority_key_identifiers over the validated path only, excluding anchor and trailing certs" do
+    aki_ext = fn bytes ->
+      {:Extension, {2, 5, 29, 35}, false, {:AuthorityKeyIdentifier, bytes, :asn1_NOVALUE, :asn1_NOVALUE}}
+    end
+
+    leaf_aki = <<1, 1, 1>>
+    inter_aki = <<2, 2, 2>>
+    root_aki = <<3, 3, 3>>
+    trailing_aki = <<9, 9, 9>>
+
+    root =
+      :public_key.pkix_test_root_cert(~c"aki-root",
+        key: Fixture.curve(),
+        digest: :sha256,
+        extensions: [
+          {:Extension, {2, 5, 29, 15}, false, [:keyCertSign]},
+          {:Extension, {2, 5, 29, 19}, true, {:BasicConstraints, true, 1}},
+          aki_ext.(root_aki)
+        ]
+      )
+
+    inter_opts = [
+      key: Fixture.curve(),
+      digest: :sha256,
+      extensions: [
+        {:Extension, {2, 5, 29, 15}, false, [:keyCertSign]},
+        {:Extension, {2, 5, 29, 19}, true, {:BasicConstraints, true, 0}},
+        aki_ext.(inter_aki)
+      ]
+    ]
+
+    issuer = Fixture.chain(root, intermediates: [inter_opts], peer: [extensions: [aki_ext.(leaf_aki)]])
+    [leaf, inter] = issuer.chain
+
+    unrelated_root = :public_key.pkix_test_root_cert(~c"aki-unrelated", key: Fixture.curve(), digest: :sha256)
+    trailing = Fixture.chain(unrelated_root, peer: [extensions: [aki_ext.(trailing_aki)]]).leaf
+
+    assert {:ok, verified_root} =
+             X509.verify([leaf, inter, root.cert, trailing], trusted_certificates: [root.cert], haip: false)
+
+    assert verified_root.authority_key_identifiers == [
+             Base.url_encode64(leaf_aki, padding: false),
+             Base.url_encode64(inter_aki, padding: false)
+           ]
+
+    assert {:ok, verified_inter} =
+             X509.verify([leaf, inter, root.cert, trailing], trusted_certificates: [inter], haip: false)
+
+    assert verified_inter.authority_key_identifiers == [
+             Base.url_encode64(leaf_aki, padding: false)
+           ]
+  end
+
   test "validates a leaf-first intermediate chain and generic embedded anchor", ctx do
     issuer = Fixture.chain(ctx.root, intermediates: [[key: Fixture.curve()]])
     assert {:ok, _} = X509.verify(issuer.chain, trusted_certificates: issuer.anchors)
@@ -452,6 +505,82 @@ defmodule Attesto.X509Test do
 
       inter_anchor = Enum.at(inter_evil.chain, 1)
       assert {:error, :untrusted_certificate} = X509.verify([inter_evil.leaf], trusted_certificates: [inter_anchor])
+    end
+
+    test "intersects multi-subtree permitted NameConstraints across root and subordinate CA (CVE-2026-129343)" do
+      nc = fn permitted ->
+        subtrees = Enum.map(permitted, &{:GeneralSubtree, &1, 0, :asn1_NOVALUE})
+        {:Extension, {2, 5, 29, 30}, true, {:NameConstraints, subtrees, :asn1_NOVALUE}}
+      end
+
+      ca_exts = fn pathlen, ext ->
+        [
+          {:Extension, {2, 5, 29, 15}, false, [:keyCertSign]},
+          {:Extension, {2, 5, 29, 19}, true, {:BasicConstraints, true, pathlen}},
+          ext
+        ]
+      end
+
+      dns = fn name -> {:dNSName, String.to_charlist(name)} end
+      uri = fn value -> {:uniformResourceIdentifier, String.to_charlist(value)} end
+
+      # dNSName: root permits [a.example, b.example], sub-CA permits [a.example]
+      dns_root =
+        :public_key.pkix_test_root_cert(~c"nc-dns-multi-root",
+          key: Fixture.curve(),
+          digest: :sha256,
+          extensions: ca_exts.(1, nc.([dns.("a.example"), dns.("b.example")]))
+        )
+
+      dns_sub_a = [key: Fixture.curve(), digest: :sha256, extensions: ca_exts.(0, nc.([dns.("a.example")]))]
+      dns_sub_c = [key: Fixture.curve(), digest: :sha256, extensions: ca_exts.(0, nc.([dns.("c.example")]))]
+
+      allowed_dns = Fixture.named_chain(dns_root, [dns.("a.example")], intermediates: [dns_sub_a])
+      escaped_dns = Fixture.named_chain(dns_root, [dns.("b.example")], intermediates: [dns_sub_a])
+      disjoint_b = Fixture.named_chain(dns_root, [dns.("b.example")], intermediates: [dns_sub_c])
+      disjoint_c = Fixture.named_chain(dns_root, [dns.("c.example")], intermediates: [dns_sub_c])
+      dns_to_uri_escaped = Fixture.named_chain(dns_root, [uri.("https://b.example")], intermediates: [dns_sub_a])
+
+      assert {:ok, _} = X509.verify(allowed_dns.chain, trusted_certificates: [dns_root.cert])
+      assert {:error, :untrusted_certificate} = X509.verify(escaped_dns.chain, trusted_certificates: [dns_root.cert])
+      assert {:error, :untrusted_certificate} = X509.verify(disjoint_b.chain, trusted_certificates: [dns_root.cert])
+      assert {:error, :untrusted_certificate} = X509.verify(disjoint_c.chain, trusted_certificates: [dns_root.cert])
+
+      assert {:error, :untrusted_certificate} =
+               X509.verify(dns_to_uri_escaped.chain, trusted_certificates: [dns_root.cert])
+
+      # Three permitted dNSName subtrees on root: [a.example, b.example, c.example], sub-CA permits [a.example]
+      dns_three_root =
+        :public_key.pkix_test_root_cert(~c"nc-dns-three-root",
+          key: Fixture.curve(),
+          digest: :sha256,
+          extensions: ca_exts.(1, nc.([dns.("a.example"), dns.("b.example"), dns.("c.example")]))
+        )
+
+      escaped_third = Fixture.named_chain(dns_three_root, [dns.("c.example")], intermediates: [dns_sub_a])
+
+      assert {:error, :untrusted_certificate} =
+               X509.verify(escaped_third.chain, trusted_certificates: [dns_three_root.cert])
+
+      # uniformResourceIdentifier: root permits [a.example, b.example], sub-CA permits [a.example]
+      uri_root =
+        :public_key.pkix_test_root_cert(~c"nc-uri-multi-root",
+          key: Fixture.curve(),
+          digest: :sha256,
+          extensions: ca_exts.(1, nc.([uri.("a.example"), uri.("b.example")]))
+        )
+
+      uri_sub_a = [key: Fixture.curve(), digest: :sha256, extensions: ca_exts.(0, nc.([uri.("a.example")]))]
+
+      allowed_uri = Fixture.named_chain(uri_root, [uri.("https://a.example")], intermediates: [uri_sub_a])
+      escaped_uri = Fixture.named_chain(uri_root, [uri.("https://b.example")], intermediates: [uri_sub_a])
+      escaped_uri_path = Fixture.named_chain(uri_root, [uri.("https://b.example/i")], intermediates: [uri_sub_a])
+
+      assert {:ok, _} = X509.verify(allowed_uri.chain, trusted_certificates: [uri_root.cert])
+      assert {:error, :untrusted_certificate} = X509.verify(escaped_uri.chain, trusted_certificates: [uri_root.cert])
+
+      assert {:error, :untrusted_certificate} =
+               X509.verify(escaped_uri_path.chain, trusted_certificates: [uri_root.cert])
     end
 
     test "accepts CA-issued end-entity certificate pinned alone when valid and rejects when expired", ctx do

@@ -197,7 +197,7 @@ defmodule Attesto.SdJwtVcTest do
       sd_jwt = SdJwt.issue(%{"iss" => "iss", "vct" => "t", "x" => 1}, pem: pem, disclosable: ["x"])
       assert {:error, :invalid_typ} = SdJwtVc.verify(sd_jwt, jwk)
 
-      # Legacy vc+sd-jwt is rejected on both issuance and verification per draft-26.
+      # Legacy vc+sd-jwt is rejected on both issuance and verification per draft-28.
       legacy = SdJwt.issue(%{"iss" => "iss", "vct" => "t", "x" => 1}, pem: pem, typ: "vc+sd-jwt")
       assert {:error, :invalid_typ} = SdJwtVc.verify(legacy, jwk)
 
@@ -218,12 +218,14 @@ defmodule Attesto.SdJwtVcTest do
       {pem, jwk} = keypair()
       now = System.system_time(:second)
 
-      for claim <- ~w(iss vct cnf status exp nbf) do
+      for claim <- ~w(iss nbf exp cnf vct vct#integrity aka_vcts status) do
         value =
           case claim do
             name when name in ["iat", "exp", "nbf"] -> now + 300
             "cnf" -> %{"jwk" => jwk}
             "status" -> %{"status_list" => %{"idx" => 1, "uri" => "https://issuer.example/status/1"}}
+            "vct#integrity" -> "sha256-47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
+            "aka_vcts" -> ["urn:example:general"]
             _ -> "registered-value"
           end
 
@@ -238,6 +240,79 @@ defmodule Attesto.SdJwtVcTest do
 
         assert {:error, :disclosed_registered_claim} = SdJwtVc.verify(presentation, jwk, now: now)
       end
+    end
+
+    test "rejects selectively disclosed subclaims under never-disclosable registered claims" do
+      {pem, jwk} = keypair()
+      now = System.system_time(:second)
+
+      # Array-element disclosure inside `aka_vcts` and object-property disclosure inside `cnf`
+      for {claim, value, disclosure} <- [
+            {"aka_vcts", :array, ["salt-1", "urn:example:general"]},
+            {"cnf", :object, ["salt-2", "jwk", jwk]}
+          ] do
+        encoded = disclosure |> JSON.encode!() |> Base.url_encode64(padding: false)
+        digest = :crypto.hash(:sha256, encoded) |> Base.url_encode64(padding: false)
+
+        nested =
+          case value do
+            :array -> [%{"..." => digest}]
+            :object -> %{"_sd" => [digest]}
+          end
+
+        jwt =
+          Attesto.JWS.sign_compact(pem, %{"alg" => "ES256", "typ" => "dc+sd-jwt"}, %{
+            "iss" => "https://issuer.example",
+            "vct" => "urn:example:id",
+            "_sd_alg" => "sha-256",
+            claim => nested
+          })
+
+        presentation = jwt <> "~" <> encoded <> "~"
+        assert {:error, :disclosed_registered_claim} = SdJwtVc.verify(presentation, jwk, now: now)
+      end
+    end
+
+    test "issue/2 keeps vct#integrity and aka_vcts visible in the issuer JWT even when listed in :disclosable" do
+      {pem, jwk} = keypair()
+      now = System.system_time(:second)
+      integrity = "sha256-47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
+      aka_vcts = ["urn:example:general"]
+
+      credential =
+        SdJwtVc.issue(
+          [iss: "https://issuer.example", vct: "urn:example:id", pem: pem],
+          claims: %{
+            "vct#integrity" => integrity,
+            "aka_vcts" => aka_vcts,
+            "given_name" => "Ada"
+          },
+          disclosable: ["vct#integrity", "aka_vcts", "given_name"],
+          now: now
+        )
+
+      [issuer_jwt | disclosures] = credential |> String.split("~") |> Enum.reject(&(&1 == ""))
+      assert {:ok, signed_payload} = Attesto.JWS.peek_json(issuer_jwt, :payload)
+      assert signed_payload["vct#integrity"] == integrity
+      assert signed_payload["aka_vcts"] == aka_vcts
+
+      disclosed_names =
+        Enum.map(disclosures, fn d ->
+          [_salt, name, _value] = d |> Base.url_decode64!(padding: false) |> JSON.decode!()
+          name
+        end)
+
+      assert disclosed_names == ["given_name"]
+
+      assert {:ok,
+              %{
+                claims: %{
+                  "vct#integrity" => ^integrity,
+                  "aka_vcts" => ^aka_vcts,
+                  "given_name" => "Ada"
+                }
+              }} =
+               SdJwtVc.verify(credential, jwk, now: now)
     end
 
     test "rejects a present null cnf instead of returning an unbound credential" do

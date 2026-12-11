@@ -152,7 +152,7 @@ boundary, use the lower-level
 ```elixir
 def deps do
   [
-    {:attesto, "~> 2.38"}
+    {:attesto, "~> 2.39"}
   ]
 end
 ```
@@ -530,7 +530,7 @@ interoperability, and the encrypted-JOSE boundary.
 | RFC 9701 | JWT Response for OAuth Token Introspection | Core primitive |
 | FAPI 2.0 Message Signing | JAR/JARM/signed introspection primitives | Core primitives |
 | SD-JWT (RFC 9901) | Selective Disclosure JWT (issue + recursive verify + KB-JWT) | Supported (`Attesto.SdJwt`) |
-| SD-JWT VC (`draft-ietf-oauth-sd-jwt-vc-26`) | SD-JWT-based Verifiable Digital Credentials (`dc+sd-jwt`) | Supported (`Attesto.SdJwtVc`) |
+| SD-JWT VC (`draft-ietf-oauth-sd-jwt-vc-28`) | SD-JWT-based Verifiable Digital Credentials (`dc+sd-jwt`) | Supported (`Attesto.SdJwtVc`) |
 | W3C VC Data Model 1.1 / OID4VCI `jwt_vc_json` | W3C Verifiable Credentials signed as compact JWTs | Supported (`Attesto.JwtVc`) |
 | OpenID4VCI 1.0 (2025-09-16) | Verifiable Credential Issuance (issuer role: metadata, offer, pre-auth + auth_code grants, credential/nonce endpoints, batch) | Supported (core primitives; endpoints in `attesto_phoenix`) |
 | OpenID4VP 1.0 (2025-07-09) | Verifiable Presentations (verifier role: DCQL, `vp_token` verify, `direct_post`/`direct_post.jwt`, x509 client-id) | Supported (core primitives; endpoints in `attesto_phoenix`) |
@@ -773,6 +773,10 @@ config :logger, :default_formatter, metadata: [:store, :peers]
 
 - `Attesto node-local store refused to start on a clustered BEAM`: `:store`
   is the store module and `:peers` the connected nodes.
+- `Attesto DPoP algorithm policy left no accepted algorithms`: logged once per
+  request when a per-request `:config` callback returns a post-quantum policy
+  that empties `:dpop_algs` in `Attesto.Plug.Authenticate`. No request data is
+  logged, and the request receives a 401 `invalid_dpop_proof` response.
 
 ## License
 

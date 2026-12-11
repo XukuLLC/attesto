@@ -27,8 +27,9 @@ defmodule Attesto.X509 do
   ML-DSA path acceptance is also disabled by default and requires the explicit
   `post_quantum: true` verification option. RFC 10073 verification additionally
   uses an OpenSSL 3.5 or later
-  executable selected by `:openssl` (default `"openssl"`) because OTP 29 does
-  not expose the non-empty ML-DSA context required by the RFC. OpenSSL must
+  executable selected by `:openssl` (default `"openssl"`) to supply the
+  non-empty ML-DSA context specified by the RFC across supported OTP releases
+  (OTP versions prior to 29.2 do not expose `:context_string` for ML-DSA). OpenSSL must
   support ML-DSA and `pkeyutl`'s `context-string` option. It is invoked without
   a shell, with bounded output and runtime, and a missing capability rejects
   the path. One external-verification time budget is shared across candidate
@@ -79,7 +80,7 @@ defmodule Attesto.X509 do
       states "The X.509 certificate of the trust anchor MUST NOT be included"
       in the SD-JWT VC `x5c` header. It also prohibits a self-signed signing
       certificate. HAIP §9.4 references SD-JWT VC draft -13.
-    * [SD-JWT VC draft -26 §2.5](https://www.ietf.org/archive/id/draft-ietf-oauth-sd-jwt-vc-26.html#section-2.5)
+    * [SD-JWT VC draft -28 §2.5](https://www.ietf.org/archive/id/draft-ietf-oauth-sd-jwt-vc-28.html#section-2.5)
       states "An iss claim, if present, is not authenticated by this mechanism".
       It permits recipients to require a binding according to their policy.
 
@@ -160,16 +161,20 @@ defmodule Attesto.X509 do
     }
   }
   @mldsa_oids Map.keys(@mldsa_algorithms)
-  @signature_oids [
+  @composite_oids CompositeMLDSA.oids()
+  @post_quantum_oids @mldsa_oids ++ @composite_oids
+  @rsa_pkcs1_signature_oids [
     {1, 2, 840, 113_549, 1, 1, 11},
     {1, 2, 840, 113_549, 1, 1, 12},
-    {1, 2, 840, 113_549, 1, 1, 13},
+    {1, 2, 840, 113_549, 1, 1, 13}
+  ]
+  @rsa_signature_oids [@rsa_pss_oid | @rsa_pkcs1_signature_oids]
+  @ecdsa_signature_oids [
     {1, 2, 840, 10_045, 4, 3, 2},
     {1, 2, 840, 10_045, 4, 3, 3},
-    {1, 2, 840, 10_045, 4, 3, 4},
-    @ed25519_oid,
-    @ed448_oid
+    {1, 2, 840, 10_045, 4, 3, 4}
   ]
+  @signature_oids @rsa_pkcs1_signature_oids ++ @ecdsa_signature_oids ++ [@ed25519_oid, @ed448_oid]
   @mdoc_document_signer_oid {1, 0, 18_013, 5, 1, 2}
 
   @type verified :: %{public_key: map(), authority_key_identifiers: [String.t()], trust_anchor: binary()}
@@ -231,14 +236,30 @@ defmodule Attesto.X509 do
     with true <- valid_chain?(chain),
          anchors = Keyword.get(opts, :trusted_certificates),
          true <- bounded_anchors?(anchors),
-         :ok <- profile_chain(chain, anchors, opts),
+         {:ok, profile} <- validate_options(opts),
+         :ok <- check_post_quantum_chain(chain, profile.post_quantum),
+         inspected_chain = inspect_chain_certificates(chain, profile.post_quantum),
+         :ok <- check_haip_profile(chain, anchors, profile.haip, inspected_chain),
          deadline = System.monotonic_time(:millisecond) + @composite_verification_timeout,
-         verification_opts = Keyword.put(opts, :composite_verification_deadline, deadline),
+         context = %{
+           purpose: Keyword.get(opts, :purpose, :generic),
+           post_quantum: profile.post_quantum,
+           openssl: profile.openssl,
+           deadline: deadline,
+           inspected_chain: inspected_chain
+         },
          anchor when is_binary(anchor) <-
-           anchors |> Enum.uniq() |> Enum.find(&valid_path?(&1, chain, verification_opts)),
-         {:ok, key} <- leaf_public_key(hd(chain)),
+           anchors |> Enum.uniq() |> Enum.find(&valid_path?(&1, chain, context)),
+         {:ok, key} <- leaf_public_key(hd(chain), inspected_chain),
          :ok <- host_policy(chain, Keyword.get(opts, :certificate_trust)) do
-      {:ok, %{public_key: key, authority_key_identifiers: authority_key_identifiers(chain), trust_anchor: anchor}}
+      validated_path = path_to_leaf(chain, anchor)
+
+      {:ok,
+       %{
+         public_key: key,
+         authority_key_identifiers: authority_key_identifiers(validated_path),
+         trust_anchor: anchor
+       }}
     else
       {:error, :invalid_certificate} = error -> error
       _ -> {:error, :untrusted_certificate}
@@ -349,34 +370,40 @@ defmodule Attesto.X509 do
 
   defp valid_chain?(chain), do: length(chain) in 1..@max_chain_length and Enum.all?(chain, &certificate_binary?/1)
 
-  defp valid_path?(anchor, chain, opts) do
-    purpose = Keyword.get(opts, :purpose, :generic)
+  defp path_to_leaf(chain, anchor) do
+    case Enum.find_index(chain, &(&1 == anchor)) do
+      nil -> chain
+      idx -> Enum.take(chain, idx)
+    end
+  end
 
-    if purpose in [:generic, :mdoc_issuer] do
-      path_to_leaf =
-        case Enum.find_index(chain, &(&1 == anchor)) do
-          nil -> chain
-          idx -> Enum.take(chain, idx)
-        end
-
-      certs_in_path = Enum.uniq([anchor | path_to_leaf])
-
-      openssl = Keyword.get(opts, :openssl, "openssl")
-      deadline = Keyword.fetch!(opts, :composite_verification_deadline)
-
-      with true <- issuer_subject_chain_matches?(anchor, path_to_leaf),
-           true <- Enum.all?(certs_in_path, &certificate_policy_allowed?/1),
-           true <- post_quantum_path_allowed?(certs_in_path, opts),
-           {:ok, surrogate_anchor, surrogate_path, verified_composite_signatures} <-
-             CompositeMLDSA.validate_path(anchor, path_to_leaf, openssl, deadline) do
-        validate_anchored_path(
-          surrogate_anchor,
-          surrogate_path,
-          purpose,
-          verified_composite_signatures
-        ) and dns_constraints_hold_for_uri_sans?(anchor, path_to_leaf)
+  defp valid_path?(anchor, chain, context) do
+    if context.purpose in [:generic, :mdoc_issuer] do
+      if not context.post_quantum and post_quantum_certificate_oids?(anchor) do
+        false
       else
-        _ -> false
+        path_to_leaf = path_to_leaf(chain, anchor)
+
+        certs_in_path = Enum.uniq([anchor | path_to_leaf])
+
+        with {:ok, path_inspected} <- resolve_chain_inspections(path_to_leaf, context.inspected_chain),
+             true <- issuer_subject_pairs_match?(path_to_leaf, path_inspected),
+             {:ok, inspected} <- resolve_anchor_inspection(anchor, path_inspected, context),
+             true <- issuer_subject_top_matches?(anchor, path_to_leaf, inspected),
+             true <- Enum.all?(certs_in_path, &certificate_policy_allowed?(&1, Map.get(inspected, &1))),
+             true <- post_quantum_path_allowed?(certs_in_path, context.post_quantum, inspected),
+             true <- path_signature_algorithms_match_issuers?(anchor, path_to_leaf, inspected),
+             {:ok, surrogate_anchor, surrogate_path, verified_composite_signatures} <-
+               validate_composite_path(anchor, path_to_leaf, inspected, context) do
+          validate_anchored_path(
+            surrogate_anchor,
+            surrogate_path,
+            context.purpose,
+            verified_composite_signatures
+          ) and dns_constraints_hold_for_uri_sans?(anchor, path_to_leaf, inspected)
+        else
+          _ -> false
+        end
       end
     else
       false
@@ -387,23 +414,101 @@ defmodule Attesto.X509 do
     _, _ -> false
   end
 
-  defp issuer_subject_chain_matches?(anchor, path_to_leaf) do
-    (path_to_leaf ++ [anchor])
+  defp issuer_subject_pairs_match?(certs, inspected) do
+    certs
     |> Enum.chunk_every(2, 1, :discard)
     |> Enum.all?(fn [child, issuer] ->
-      with {:ok, child_surrogate} <- CompositeMLDSA.surrogate(child),
-           {:ok, issuer_surrogate} <- CompositeMLDSA.surrogate(issuer) do
-        child_otp = :public_key.pkix_decode_cert(child_surrogate, :otp)
-        issuer_otp = :public_key.pkix_decode_cert(issuer_surrogate, :otp)
-        :public_key.pkix_is_issuer(child_otp, issuer_otp)
-      else
-        _ -> false
-      end
+      child_otp = :public_key.pkix_decode_cert(surrogate_for(child, inspected), :otp)
+      issuer_otp = :public_key.pkix_decode_cert(surrogate_for(issuer, inspected), :otp)
+      :public_key.pkix_is_issuer(child_otp, issuer_otp)
     end)
   rescue
     _ -> false
   catch
     _, _ -> false
+  end
+
+  defp issuer_subject_top_matches?(_anchor, [], _inspected), do: true
+
+  defp issuer_subject_top_matches?(anchor, path_to_leaf, inspected) do
+    top = List.last(path_to_leaf)
+    top_otp = :public_key.pkix_decode_cert(surrogate_for(top, inspected), :otp)
+    anchor_otp = :public_key.pkix_decode_cert(surrogate_for(anchor, inspected), :otp)
+    :public_key.pkix_is_issuer(top_otp, anchor_otp)
+  rescue
+    _ -> false
+  catch
+    _, _ -> false
+  end
+
+  defp surrogate_for(der, inspected) do
+    case Map.get(inspected, der) do
+      %{surrogate: surrogate} -> surrogate
+      nil -> der
+    end
+  end
+
+  defp resolve_chain_inspections(path_to_leaf, inspected_chain) do
+    Enum.reduce_while(path_to_leaf, {:ok, %{}}, fn der, {:ok, acc} ->
+      case Map.fetch(inspected_chain, der) do
+        {:ok, {:ok, info}} -> {:cont, {:ok, Map.put(acc, der, info)}}
+        {:ok, :error} -> {:halt, :error}
+        :error -> {:cont, {:ok, acc}}
+      end
+    end)
+  end
+
+  defp resolve_anchor_inspection(anchor, path_inspected, context) do
+    cond do
+      Map.has_key?(path_inspected, anchor) ->
+        {:ok, path_inspected}
+
+      Map.has_key?(context.inspected_chain, anchor) ->
+        case Map.fetch!(context.inspected_chain, anchor) do
+          {:ok, info} -> {:ok, Map.put(path_inspected, anchor, info)}
+          :error -> :error
+        end
+
+      context.post_quantum and composite_certificate_oids?(anchor) ->
+        case CompositeMLDSA.inspect_certificate(anchor) do
+          {:ok, info} -> {:ok, Map.put(path_inspected, anchor, info)}
+          :error -> :error
+        end
+
+      true ->
+        {:ok, path_inspected}
+    end
+  end
+
+  defp validate_composite_path(anchor, path_to_leaf, inspected, _context) when map_size(inspected) == 0 do
+    {:ok, anchor, path_to_leaf, MapSet.new()}
+  end
+
+  defp validate_composite_path(anchor, path_to_leaf, inspected, context) do
+    with {:ok, anchor_info} <- inspected_or_classical(anchor, inspected),
+         {:ok, path_infos} <- inspected_or_classical_all(path_to_leaf, inspected) do
+      CompositeMLDSA.validate_inspected_path(anchor_info, path_infos, context.openssl, context.deadline)
+    end
+  end
+
+  defp inspected_or_classical(der, inspected) do
+    case Map.fetch(inspected, der) do
+      {:ok, info} -> {:ok, info}
+      :error -> CompositeMLDSA.classical_certificate(der)
+    end
+  end
+
+  defp inspected_or_classical_all(certs, inspected) do
+    Enum.reduce_while(certs, {:ok, []}, fn der, {:ok, acc} ->
+      case inspected_or_classical(der, inspected) do
+        {:ok, info} -> {:cont, {:ok, [info | acc]}}
+        :error -> {:halt, :error}
+      end
+    end)
+    |> case do
+      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
+      :error -> :error
+    end
   end
 
   defp validate_anchored_path(anchor, [], purpose, verified_composite_signatures) do
@@ -474,9 +579,9 @@ defmodule Attesto.X509 do
 
   defp valid_pinned_leaf_extension?(_extension, _purpose), do: true
 
-  defp dns_constraints_hold_for_uri_sans?(_anchor, []), do: true
+  defp dns_constraints_hold_for_uri_sans?(_anchor, [], _inspected), do: true
 
-  defp dns_constraints_hold_for_uri_sans?(anchor, [leaf | intermediates]) do
+  defp dns_constraints_hold_for_uri_sans?(anchor, [leaf | intermediates], inspected) do
     uri_sans =
       for {:uniformResourceIdentifier, uri} <- subject_alternative_names(leaf) do
         to_string(uri)
@@ -485,14 +590,15 @@ defmodule Attesto.X509 do
     if uri_sans == [] do
       true
     else
-      Enum.all?([anchor | intermediates], &ca_dns_constraints_allow_uris?(&1, uri_sans))
+      Enum.all?([anchor | intermediates], &ca_dns_constraints_allow_uris?(&1, uri_sans, inspected))
     end
   end
 
-  defp ca_dns_constraints_allow_uris?(ca_der, uri_sans) do
+  defp ca_dns_constraints_allow_uris?(ca_der, uri_sans, inspected) do
     extensions =
       ca_der
-      |> decode_otp_certificate()
+      |> surrogate_for(inspected)
+      |> :public_key.pkix_decode_cert(:otp)
       |> otp_certificate(:tbsCertificate)
       |> otp_extensions()
 
@@ -610,19 +716,33 @@ defmodule Attesto.X509 do
   end
 
   defp certificate_policy_allowed?(der) do
+    if composite_certificate_oids?(der) do
+      case CompositeMLDSA.inspect_certificate(der) do
+        {:ok, composite_info} -> certificate_policy_allowed?(der, composite_info)
+        :error -> false
+      end
+    else
+      certificate_policy_allowed?(der, nil)
+    end
+  end
+
+  defp certificate_policy_allowed?(der, composite_info) do
     case der_value(der) do
       {0x30, encoded_cert, ""} ->
-        {:ok, composite_info} = CompositeMLDSA.inspect_certificate(der)
-        cert = :public_key.pkix_decode_cert(composite_info.surrogate, :otp)
-        tbs = otp_certificate(cert, :tbsCertificate)
+        {surrogate, subject, signature} =
+          case composite_info do
+            %{surrogate: surrogate, subject: subject, signature: signature} -> {surrogate, subject, signature}
+            nil -> {der, :classical, :classical}
+          end
 
-        certificate_key_algorithm_allowed?(
-          encoded_cert,
-          otp_tbs_certificate(tbs, :subjectPublicKeyInfo),
-          composite_info.subject
-        ) and
-          certificate_key_usage_allowed?(tbs, composite_info.subject) and
-          certificate_signature_algorithm_allowed?(encoded_cert, cert, tbs, composite_info.signature) and
+        cert = :public_key.pkix_decode_cert(surrogate, :otp)
+        tbs = otp_certificate(cert, :tbsCertificate)
+        spki = otp_tbs_certificate(tbs, :subjectPublicKeyInfo)
+
+        certificate_key_algorithm_allowed?(encoded_cert, spki, subject) and
+          certificate_key_usage_allowed?(tbs, subject) and
+          certificate_signature_algorithm_allowed?(encoded_cert, cert, tbs, signature) and
+          self_signed_signature_compatible?(cert, spki, subject, signature) and
           unique_extension_oids?(tbs)
 
       _ ->
@@ -666,6 +786,110 @@ defmodule Attesto.X509 do
   defp normalized_sig_alg({:SignatureAlgorithm, oid, :asn1_NOVALUE}), do: {:SignatureAlgorithm, oid, :NULL}
 
   defp normalized_sig_alg(alg), do: alg
+
+  defp self_signed_signature_compatible?(cert, spki, :classical, :classical) do
+    if :public_key.pkix_is_self_signed(cert) do
+      {:SignatureAlgorithm, sig_oid, _params} = otp_certificate(cert, :signatureAlgorithm)
+      signature_oid_compatible_with_spki?(sig_oid, spki)
+    else
+      true
+    end
+  end
+
+  defp self_signed_signature_compatible?(_cert, _spki, {:composite, metadata, _, _}, {:composite, metadata, _, _}),
+    do: true
+
+  defp self_signed_signature_compatible?(cert, _spki, _subject, _signature) do
+    not :public_key.pkix_is_self_signed(cert)
+  end
+
+  defp path_signature_algorithms_match_issuers?(anchor, path_to_leaf, inspected) do
+    pairs = Enum.chunk_every(path_to_leaf ++ [anchor], 2, 1, :discard)
+
+    anchor_self_signed? =
+      anchor
+      |> surrogate_for(inspected)
+      |> :public_key.pkix_decode_cert(:otp)
+      |> :public_key.pkix_is_self_signed()
+
+    pairs = if anchor_self_signed?, do: [[anchor, anchor] | pairs], else: pairs
+
+    Enum.all?(pairs, fn [child_der, issuer_der] ->
+      pair_signature_compatible?(child_der, issuer_der, inspected)
+    end)
+  rescue
+    _ -> false
+  catch
+    _, _ -> false
+  end
+
+  defp pair_signature_compatible?(child_der, issuer_der, inspected) do
+    case {certificate_signature_kind(child_der, inspected), certificate_subject_kind(issuer_der, inspected)} do
+      {:classical, :classical} ->
+        child_otp = :public_key.pkix_decode_cert(surrogate_for(child_der, inspected), :otp)
+        issuer_otp = :public_key.pkix_decode_cert(surrogate_for(issuer_der, inspected), :otp)
+        {:SignatureAlgorithm, sig_oid, _params} = otp_certificate(child_otp, :signatureAlgorithm)
+        issuer_spki = issuer_otp |> otp_certificate(:tbsCertificate) |> otp_tbs_certificate(:subjectPublicKeyInfo)
+        signature_oid_compatible_with_spki?(sig_oid, issuer_spki)
+
+      {{:composite, metadata, _, _}, {:composite, metadata, _, _}} ->
+        true
+
+      _ ->
+        false
+    end
+  end
+
+  defp certificate_signature_kind(der, inspected) do
+    case Map.get(inspected, der) do
+      %{signature: signature} -> signature
+      nil -> :classical
+    end
+  end
+
+  defp certificate_subject_kind(der, inspected) do
+    case Map.get(inspected, der) do
+      %{subject: subject} -> subject
+      nil -> :classical
+    end
+  end
+
+  @doc false
+  @spec signature_oid_compatible_with_spki?(tuple(), tuple()) :: boolean()
+  def signature_oid_compatible_with_spki?(
+        sig_oid,
+        {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, @rsa_encryption_oid, _}, {:RSAPublicKey, _, _}}
+      ) do
+    sig_oid in @rsa_signature_oids
+  end
+
+  def signature_oid_compatible_with_spki?(
+        sig_oid,
+        {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, @ec_public_key_oid, {:namedCurve, curve}}, _}
+      )
+      when curve in @ec_curves do
+    sig_oid in @ecdsa_signature_oids
+  end
+
+  def signature_oid_compatible_with_spki?(
+        @ed25519_oid,
+        {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, @ed25519_oid, _}, _}
+      ), do: true
+
+  def signature_oid_compatible_with_spki?(
+        @ed448_oid,
+        {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, @ed448_oid, _}, _}
+      ), do: true
+
+  def signature_oid_compatible_with_spki?(
+        oid,
+        {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, oid, :asn1_NOVALUE}, {:"ML-DSAPublicKey", otp_algorithm, _}}
+      )
+      when oid in @mldsa_oids do
+    match?(%{otp_algorithm: ^otp_algorithm}, @mldsa_algorithms[oid])
+  end
+
+  def signature_oid_compatible_with_spki?(_sig_oid, _spki), do: false
 
   defp allowed_signature_algorithm?({:SignatureAlgorithm, @rsa_pss_oid, params}) do
     allowed_pss_signature_params?(params)
@@ -756,33 +980,117 @@ defmodule Attesto.X509 do
 
   defp verify_cert_extension(_cert, _der, valid, state) when valid in [:valid, :valid_peer], do: {:valid, state}
 
-  defp profile_chain(chain, anchors, opts) do
+  defp validate_options(opts) do
     with haip when is_boolean(haip) <- Keyword.get(opts, :haip, false),
          post_quantum when is_boolean(post_quantum) <- Keyword.get(opts, :post_quantum, false),
          openssl when is_binary(openssl) and openssl != "" <- Keyword.get(opts, :openssl, "openssl") do
-      if haip and
-           (:public_key.pkix_is_self_signed(decode_otp_certificate(hd(chain))) or Enum.any?(chain, &(&1 in anchors))),
-         do: {:error, :untrusted_certificate},
-         else: :ok
+      {:ok, %{haip: haip, post_quantum: post_quantum, openssl: openssl}}
     else
       _invalid -> {:error, :invalid_certificate}
     end
   end
 
-  defp post_quantum_path_allowed?(certificates, opts) do
-    Keyword.get(opts, :post_quantum, false) or Enum.all?(certificates, &(not mldsa_certificate?(&1)))
+  defp check_post_quantum_chain(_chain, true), do: :ok
+
+  defp check_post_quantum_chain(chain, false) do
+    if Enum.any?(chain, &post_quantum_certificate_oids?/1),
+      do: {:error, :untrusted_certificate},
+      else: :ok
   end
 
-  defp mldsa_certificate?(der) do
-    {:ok, composite_info} = CompositeMLDSA.inspect_certificate(der)
-    cert = :public_key.pkix_decode_cert(composite_info.surrogate, :otp)
+  defp inspect_chain_certificates(_chain, false), do: %{}
+
+  defp inspect_chain_certificates(chain, true) do
+    Enum.reduce(Enum.uniq(chain), %{}, fn der, acc ->
+      if composite_certificate_oids?(der) do
+        Map.put(acc, der, CompositeMLDSA.inspect_certificate(der))
+      else
+        acc
+      end
+    end)
+  end
+
+  defp check_haip_profile(_chain, _anchors, false, _inspected_chain), do: :ok
+
+  defp check_haip_profile(chain, anchors, true, inspected_chain) do
+    leaf = hd(chain)
+
+    cond do
+      Enum.any?(chain, &(&1 in anchors)) ->
+        {:error, :untrusted_certificate}
+
+      haip_leaf_self_signed?(leaf, inspected_chain) ->
+        {:error, :untrusted_certificate}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp haip_leaf_self_signed?(leaf, inspected_chain) do
+    case Map.fetch(inspected_chain, leaf) do
+      {:ok, {:ok, %{self_issued?: self_issued?}}} -> self_issued?
+      {:ok, :error} -> true
+      :error -> :public_key.pkix_is_self_signed(:public_key.pkix_decode_cert(leaf, :otp))
+    end
+  end
+
+  defp post_quantum_path_allowed?(_certificates, true, _inspected), do: true
+
+  defp post_quantum_path_allowed?(certificates, false, inspected) do
+    Enum.all?(certificates, &(not mldsa_certificate?(&1, Map.get(inspected, &1))))
+  end
+
+  defp mldsa_certificate?(der, composite_info) do
+    changed? = match?(%{changed?: true}, composite_info)
+    surrogate = if composite_info, do: composite_info.surrogate, else: der
+    cert = :public_key.pkix_decode_cert(surrogate, :otp)
     tbs = otp_certificate(cert, :tbsCertificate)
 
     {:OTPSubjectPublicKeyInfo, {:PublicKeyAlgorithm, key_oid, _parameters}, _key} =
       otp_tbs_certificate(tbs, :subjectPublicKeyInfo)
 
     {:SignatureAlgorithm, signature_oid, _parameters} = otp_certificate(cert, :signatureAlgorithm)
-    composite_info.changed? or key_oid in @mldsa_oids or signature_oid in @mldsa_oids
+    changed? or key_oid in @mldsa_oids or signature_oid in @mldsa_oids
+  end
+
+  defp extract_certificate_oids(der) do
+    plain = :public_key.pkix_decode_cert(der, :plain)
+    tbs = certificate(plain, :tbsCertificate)
+    outer_oid = algorithm_oid(certificate(plain, :signatureAlgorithm))
+    tbs_oid = algorithm_oid(tbs_certificate(tbs, :signature))
+
+    {:SubjectPublicKeyInfo, {:AlgorithmIdentifier, key_oid, _parameters}, _key} =
+      tbs_certificate(tbs, :subjectPublicKeyInfo)
+
+    {:ok, {key_oid, tbs_oid, outer_oid}}
+  rescue
+    _ -> :error
+  catch
+    _, _ -> :error
+  end
+
+  defp algorithm_oid({_tag, oid, _parameters}) when is_tuple(oid), do: oid
+  defp algorithm_oid(_algorithm), do: nil
+
+  defp post_quantum_certificate_oids?(der) do
+    case extract_certificate_oids(der) do
+      {:ok, {key_oid, tbs_oid, outer_oid}} ->
+        key_oid in @post_quantum_oids or tbs_oid in @post_quantum_oids or outer_oid in @post_quantum_oids
+
+      :error ->
+        false
+    end
+  end
+
+  defp composite_certificate_oids?(der) do
+    case extract_certificate_oids(der) do
+      {:ok, {key_oid, tbs_oid, outer_oid}} ->
+        key_oid in @composite_oids or tbs_oid in @composite_oids or outer_oid in @composite_oids
+
+      :error ->
+        false
+    end
   end
 
   defp host_policy(_chain, nil), do: :ok
@@ -796,12 +1104,12 @@ defmodule Attesto.X509 do
 
   defp host_policy(_chain, _callback), do: {:error, :untrusted_certificate}
 
-  defp leaf_public_key(der) do
+  defp leaf_public_key(der, inspected_chain) do
     cert = :public_key.pkix_decode_cert(der, :plain)
     tbs = certificate(cert, :tbsCertificate)
     spki = tbs_certificate(tbs, :subjectPublicKeyInfo)
 
-    if signing_usage_allowed?(tbs) and not CompositeMLDSA.composite_subject?(der) do
+    if signing_usage_allowed?(tbs) and not composite_subject_cached?(der, inspected_chain) do
       case mldsa_subject_public_key(der) do
         {:ok, oid, public_key} ->
           {:ok,
@@ -1016,8 +1324,11 @@ defmodule Attesto.X509 do
 
   defp encode_identifier(_value), do: []
 
-  defp decode_otp_certificate(der) do
-    {:ok, surrogate} = CompositeMLDSA.surrogate(der)
-    :public_key.pkix_decode_cert(surrogate, :otp)
+  defp composite_subject_cached?(der, inspected_chain) do
+    case Map.fetch(inspected_chain, der) do
+      {:ok, {:ok, %{subject: {:composite, _metadata, _mldsa, _traditional}}}} -> true
+      {:ok, :error} -> true
+      _ -> false
+    end
   end
 end

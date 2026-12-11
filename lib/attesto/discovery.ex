@@ -15,7 +15,8 @@ defmodule Attesto.Discovery do
     * `jwks_uri` derived from the issuer (overridable).
     * `code_challenge_methods_supported` is `["S256"]` - Attesto's PKCE is
       S256 only.
-    * `dpop_signing_alg_values_supported` from `Attesto.DPoP.allowed_algs/0`.
+    * `dpop_signing_alg_values_supported` from
+      `Attesto.DPoP.allowed_algs/1`, narrowed by `:dpop_algs` when supplied.
     * `grant_types_supported` defaults to `["client_credentials"]`.
 
   Everything host-specific (the authorization, revocation, introspection,
@@ -139,6 +140,12 @@ defmodule Attesto.Discovery do
     * `:jwks_uri` - the full JWKS URL. Defaults to the issuer merged with
       `#{@default_jwks_path}`.
     * `:grant_types_supported` - defaults to `#{inspect(@default_grant_types)}`.
+    * `:dpop_algs` - a non-empty list of unique, runtime-supported asymmetric
+      JOSE algorithm names that narrows `dpop_signing_alg_values_supported`
+      (filtered by `config.post_quantum_signatures`). Raises `ArgumentError`
+      when invalid or when `config.post_quantum_signatures` leaves no
+      accepted algorithms. Defaults to all runtime-supported algorithms
+      permitted by `config.post_quantum_signatures`.
     * `:authorization_endpoint`, `:revocation_endpoint`,
       `:introspection_endpoint`, `:registration_endpoint`,
       `:userinfo_endpoint` - host endpoint URLs, included only if given.
@@ -179,7 +186,7 @@ defmodule Attesto.Discovery do
       "jwks_uri" => Keyword.get(opts, :jwks_uri, default_jwks_uri(config)),
       "grant_types_supported" => Keyword.get(opts, :grant_types_supported, @default_grant_types),
       "code_challenge_methods_supported" => ["S256"],
-      "dpop_signing_alg_values_supported" => DPoP.allowed_algs(post_quantum: config.post_quantum_signatures)
+      "dpop_signing_alg_values_supported" => dpop_signing_algs(config, opts)
     }
 
     Enum.reduce(@host_fields, base, fn field, acc ->
@@ -188,6 +195,19 @@ defmodule Attesto.Discovery do
         value -> Map.put(acc, Atom.to_string(field), value)
       end
     end)
+  end
+
+  defp dpop_signing_algs(%Config{post_quantum_signatures: post_quantum}, opts) do
+    case Keyword.fetch(opts, :dpop_algs) do
+      :error ->
+        DPoP.allowed_algs(post_quantum: post_quantum)
+
+      {:ok, algorithms} ->
+        DPoP.validate_dpop_algs!(algorithms,
+          caller: "Attesto.Discovery",
+          post_quantum: post_quantum
+        )
+    end
   end
 
   defp default_jwks_uri(%Config{issuer: issuer}) do

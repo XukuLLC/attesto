@@ -22,7 +22,7 @@ defmodule Attesto.MLDSATest do
   defp rfc_private_jwk, do: MldsaFixtures.rfc_private_jwk()
   defp zero_seed, do: rfc_private_jwk()["priv"]
 
-  test "capable OTP 29 + OpenSSL 3.5+ runtimes advertise all three ML-DSA parameter sets" do
+  test "capable OTP 28.5+ and OpenSSL 3.5+ runtimes advertise all three ML-DSA parameter sets" do
     MldsaFixtures.assert_runtime_capability!()
 
     for invalid <- [nil, :mldsa44, ~c"ML-DSA-44", %{"alg" => "ML-DSA-44"}, 44] do

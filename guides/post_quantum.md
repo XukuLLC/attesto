@@ -10,14 +10,14 @@ advertising a profile it does not satisfy.
 
 ## Recommended baseline
 
-1. Run a fully patched Erlang/OTP 29 release linked to **OpenSSL 3.5 or later**
-   on every node that signs or verifies ML-DSA artifacts or validates RFC 9881
-   ML-DSA certificates. OTP 27 (27.3.4.19+) and OTP 28 (28.5.0.8+) — as well as
-   OTP 29 linked against OpenSSL 3.0–3.4 — continue to support all classical
-   paths and can parse, thumbprint, and publish RFC 9964 AKP JWKs, but fail
-   closed on ML-DSA cryptographic operations. Keep the stricter security-patch
-   floor in `SECURITY.md` even when an older supported OTP release is otherwise
-   sufficient.
+1. Run Erlang/OTP **28.5 or later** (patched to at least 28.5.0.10 or 29.2 per
+   `SECURITY.md`) linked to **OpenSSL 3.5 or later** on every node that signs or
+   verifies ML-DSA artifacts or validates RFC 9881 ML-DSA certificates. OTP 27
+   (27.3.4.21+) — as well as OTP 28.5+ or OTP 29 linked against OpenSSL
+   3.0–3.4 — continue to support all classical paths and can parse, thumbprint,
+   and publish RFC 9964 AKP JWKs, but fail closed on ML-DSA cryptographic
+   operations. Keep the stricter security-patch floor in `SECURITY.md` even when
+   an older supported OTP release is otherwise sufficient.
 2. Use TLS 1.3 and prefer the RFC 10024 `X25519MLKEM768` hybrid group. Retain
    an approved classical fallback until every required peer interoperates.
 3. For a conservative classical migration step, use P-384 with ES384 where the
@@ -53,8 +53,8 @@ mix attesto.crypto.audit --keystore MyApp.AttestoKeystore
 The report includes the OTP and crypto-library versions, ML-KEM and ML-DSA
 runtime capabilities, default TLS groups, Attesto signing and DPoP algorithms,
 and public keystore metadata. Confirm that `capabilities.mldsa` lists the exact
-parameter sets you plan to deploy — OTP 29 alone is not sufficient if linked to
-an OpenSSL library earlier than 3.5. The audit does not print private key
+parameter sets you plan to deploy — OTP 28.5 or 29 alone is not sufficient when
+linked to an OpenSSL library earlier than 3.5. The audit does not print private key
 material; treat the result as an inventory, not as certification of FIPS status
 or protocol interoperability.
 
@@ -156,8 +156,9 @@ zero-downtime rollback once the classical key leaves cached JWKS.
    ML-DSA key does not advertise ML-DSA for ID tokens.
 
 2. **Verify:** enable `post_quantum_signatures: true` in `Attesto.Config` only
-   after every resource server in the lane runs OTP 29 + OpenSSL 3.5+, accepts
-   RFC 9964, and has refreshed the overlapping JWKS.
+   after every resource server in the lane runs OTP 28.5+ (patched per
+   `SECURITY.md`) linked to OpenSSL 3.5+, accepts RFC 9964, and has refreshed
+   the overlapping JWKS.
 
 3. **Sign:** install `Attesto.Keystore.StaticAKP` as the dedicated access-token
    keystore while retaining the outgoing classical public PEM **and its
@@ -293,8 +294,9 @@ identifiers must have absent parameters; the fixed RFC context label, exact
 component split, key sizes, RSA modulus size and exponent, EC point, PSS
 parameters, and signature encodings are enforced. A missing executable,
 unsupported `context-string` option, timeout, or oversized subprocess output
-rejects the path. External verification uses OpenSSL 3.5 or later because OTP
-29 does not expose the non-empty ML-DSA context required by RFC 10073. Attesto
+rejects the path. External verification uses OpenSSL 3.5 or later to supply the
+non-empty ML-DSA context specified by RFC 10073 across supported OTP releases
+(OTP versions prior to 29.2 do not expose `:context_string` for ML-DSA). Attesto
 invokes the configured executable directly without a shell, stores only public
 verification inputs in a private temporary directory, and applies one bounded
 subprocess budget across candidate trust anchors.

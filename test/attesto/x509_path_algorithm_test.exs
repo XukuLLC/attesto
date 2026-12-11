@@ -1,5 +1,5 @@
 defmodule Attesto.X509PathAlgorithmTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias Attesto.X509
 
@@ -176,6 +176,115 @@ defmodule Attesto.X509PathAlgorithmTest do
         assert {:error, :untrusted_certificate} = X509.verify([leaf], opts)
       end
     end
+  end
+
+  test "rejects certificates whose signature algorithm OID does not fit the issuer SPKI without relying on OTP" do
+    ed25519 = {1, 3, 101, 112}
+    ed448 = {1, 3, 101, 113}
+    ecdsa256 = {1, 2, 840, 10_045, 4, 3, 2}
+    sha256rsa = {1, 2, 840, 113_549, 1, 1, 11}
+    mldsa44 = {2, 16, 840, 1, 101, 3, 4, 3, 17}
+    mldsa65 = {2, 16, 840, 1, 101, 3, 4, 3, 18}
+
+    cases = [
+      {{:namedCurve, ed25519}, :none, [{ecdsa256, :asn1_NOVALUE}, {ed448, :asn1_NOVALUE}, {sha256rsa, :asn1_NOVALUE}]},
+      {{:namedCurve, ed448}, :none, [{ed25519, :asn1_NOVALUE}, {ecdsa256, :asn1_NOVALUE}]},
+      {{:rsa, 2048, 65_537}, :sha256, [{ecdsa256, :asn1_NOVALUE}, {ed25519, :asn1_NOVALUE}]},
+      {@curve, :sha256, [{sha256rsa, :asn1_NOVALUE}, {ed25519, :asn1_NOVALUE}]}
+    ]
+
+    for {keyspec, digest, labels} <- cases do
+      issuer_root = :public_key.pkix_test_root_cert(~c"alg-issuer-root", key: keyspec, digest: digest)
+
+      leaf =
+        :public_key.pkix_test_data(%{root: issuer_root, intermediates: [], peer: [key: @curve, digest: :sha256]})[:cert]
+
+      for {oid, params} <- labels do
+        relabelled_leaf = resign_with_algorithm(leaf, issuer_root.key, oid, params, digest)
+
+        assert {:error, :untrusted_certificate} =
+                 assert_no_pkix_path_validation(fn ->
+                   X509.verify([relabelled_leaf], trusted_certificates: [issuer_root.cert])
+                 end)
+      end
+    end
+
+    # A self-signed anchor whose signature algorithm does not match its own SPKI
+    # is rejected both by valid_trust_anchors?/1 and verify/2 before OTP runs.
+    ed_root = :public_key.pkix_test_root_cert(~c"relabelled-ed-root", key: {:namedCurve, ed25519}, digest: :none)
+    relabelled_root = resign_with_algorithm(ed_root.cert, ed_root.key, ecdsa256, :asn1_NOVALUE, :none)
+    refute X509.valid_trust_anchors?([relabelled_root])
+
+    assert {:error, :untrusted_certificate} =
+             assert_no_pkix_path_validation(fn ->
+               X509.verify([relabelled_root], trusted_certificates: [relabelled_root])
+             end)
+
+    # Pure ML-DSA: an ML-DSA-44 issuer rejects a leaf relabelled in both outer and
+    # TBS signature fields to ML-DSA-65, Ed25519, or ecdsa-with-SHA256 before OTP.
+    fixture_dir = Path.expand("../fixtures/x509_mldsa", __DIR__)
+    manifest = fixture_dir |> Path.join("manifest.json") |> File.read!() |> JSON.decode!()
+    mldsa44_root = File.read!(Path.join(fixture_dir, manifest["ML-DSA-44"]["files"]["root"]))
+    mldsa44_leaf = File.read!(Path.join(fixture_dir, manifest["ML-DSA-44"]["files"]["leaf"]))
+
+    for {oid, params, sig} <- [
+          {mldsa65, :asn1_NOVALUE, :binary.copy(<<1>>, 3309)},
+          {ed25519, :asn1_NOVALUE, :binary.copy(<<1>>, 64)},
+          {ecdsa256, :asn1_NOVALUE, :binary.copy(<<1>>, 64)}
+        ] do
+      relabelled = relabel_both_signature_fields(mldsa44_leaf, oid, params, sig)
+
+      assert {:error, :untrusted_certificate} =
+               assert_no_pkix_path_validation(fn ->
+                 X509.verify([relabelled], trusted_certificates: [mldsa44_root], post_quantum: true)
+               end)
+    end
+
+    # ML-DSA-65 issuer rejects a leaf relabelled to ML-DSA-44 before OTP runs.
+    mldsa65_root = File.read!(Path.join(fixture_dir, manifest["ML-DSA-65"]["files"]["root"]))
+    mldsa65_leaf = File.read!(Path.join(fixture_dir, manifest["ML-DSA-65"]["files"]["leaf"]))
+    relabelled_mldsa65 = relabel_both_signature_fields(mldsa65_leaf, mldsa44, :asn1_NOVALUE, :binary.copy(<<1>>, 2420))
+
+    assert {:error, :untrusted_certificate} =
+             assert_no_pkix_path_validation(fn ->
+               X509.verify([relabelled_mldsa65], trusted_certificates: [mldsa65_root], post_quantum: true)
+             end)
+
+    # Control: an EC P-384 issuer signing with ecdsa-with-SHA256 (same curve family) is accepted.
+    p384_root = :public_key.pkix_test_root_cert(~c"p384-root", key: {:namedCurve, {1, 3, 132, 0, 34}}, digest: :sha256)
+
+    p384_leaf =
+      :public_key.pkix_test_data(%{root: p384_root, intermediates: [], peer: [key: @curve, digest: :sha256]})[:cert]
+
+    assert {:ok, _} = X509.verify([p384_leaf], trusted_certificates: [p384_root.cert])
+  end
+
+  defp assert_no_pkix_path_validation(fun) do
+    :erlang.trace_pattern({:public_key, :pkix_path_validation, 3}, true, [:call_count])
+
+    try do
+      result = fun.()
+      assert {:call_count, 0} = :erlang.trace_info({:public_key, :pkix_path_validation, 3}, :call_count)
+      result
+    after
+      :erlang.trace_pattern({:public_key, :pkix_path_validation, 3}, false, [:call_count])
+    end
+  end
+
+  defp resign_with_algorithm(der, issuer_key, oid, params, digest) do
+    {:Certificate, tbs, {outer_tag, _outer_oid, _outer_params}, _sig} = :public_key.pkix_decode_cert(der, :plain)
+    {tbs_tag, _tbs_oid, _tbs_params} = elem(tbs, 3)
+    tbs = put_elem(tbs, 3, {tbs_tag, oid, params})
+    tbs_der = :public_key.der_encode(:TBSCertificate, tbs)
+    sig = :public_key.sign(tbs_der, digest, issuer_key)
+    :public_key.pkix_encode(:Certificate, {:Certificate, tbs, {outer_tag, oid, params}, sig}, :plain)
+  end
+
+  defp relabel_both_signature_fields(der, oid, params, sig) do
+    {:Certificate, tbs, {outer_tag, _outer_oid, _outer_params}, _old_sig} = :public_key.pkix_decode_cert(der, :plain)
+    {tbs_tag, _tbs_oid, _tbs_params} = elem(tbs, 3)
+    tbs = put_elem(tbs, 3, {tbs_tag, oid, params})
+    :public_key.pkix_encode(:Certificate, {:Certificate, tbs, {outer_tag, oid, params}, sig}, :plain)
   end
 
   defp dsa_key do

@@ -434,23 +434,40 @@ defmodule Attesto.RequestObjectTest do
                )
     end
 
-    test "keeps zero expiry leeway and ignores malformed optional temporal claims" do
+    test "keeps zero expiry leeway and rejects non-integer or negative exp, nbf, and iat under default policy" do
       key = ec_key()
       now = 1_700_000_000
+      trusted = %{"keys" => [public_jwk(key)]}
+      opts = base_opts() ++ [now: now]
 
       assert {:error, :expired} =
-               RequestObject.verify(
-                 request_object(key, %{"iat" => now, "exp" => now}),
-                 %{"keys" => [public_jwk(key)]},
-                 base_opts() ++ [now: now]
-               )
+               RequestObject.verify(request_object(key, %{"iat" => now, "exp" => now}), trusted, opts)
 
-      assert {:ok, _params} =
-               RequestObject.verify(
-                 request_object(key, %{"iat" => now, "exp" => "later", "nbf" => "soon"}),
-                 %{"keys" => [public_jwk(key)]},
-                 base_opts() ++ [now: now]
-               )
+      for bad_exp <- [(now - 10) * 1.0, (now + 300) * 1.0, "later", Integer.to_string(now + 300), -1, nil] do
+        assert {:error, :expired} =
+                 RequestObject.verify(request_object(key, %{"iat" => now, "exp" => bad_exp}), trusted, opts),
+               "expected exp #{inspect(bad_exp)} to be rejected"
+      end
+
+      for bad_nbf <- [(now + 3600) * 1.0, (now - 10) * 1.0, "soon", Integer.to_string(now + 3600), -1, nil] do
+        assert {:error, :not_yet_valid} =
+                 RequestObject.verify(
+                   request_object(key, %{"iat" => now, "exp" => now + 300, "nbf" => bad_nbf}),
+                   trusted,
+                   opts
+                 ),
+               "expected nbf #{inspect(bad_nbf)} to be rejected"
+      end
+
+      for bad_iat <- [now * 1.0, (now + 3600) * 1.0, "now", Integer.to_string(now), -1, nil] do
+        assert {:error, :not_yet_valid} =
+                 RequestObject.verify(
+                   request_object(key, %{"iat" => bad_iat, "exp" => now + 300}),
+                   trusted,
+                   opts
+                 ),
+               "expected iat #{inspect(bad_iat)} to be rejected"
+      end
     end
 
     test "max_lifetime_seconds rejects a missing nbf (the bound needs both anchors)" do
