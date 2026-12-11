@@ -378,40 +378,38 @@ defmodule Attesto.X509 do
   end
 
   defp valid_path?(anchor, chain, context) do
-    if context.purpose in [:generic, :mdoc_issuer] do
-      if not context.post_quantum and post_quantum_certificate_oids?(anchor) do
-        false
-      else
-        path_to_leaf = path_to_leaf(chain, anchor)
-
-        certs_in_path = Enum.uniq([anchor | path_to_leaf])
-
-        with {:ok, path_inspected} <- resolve_chain_inspections(path_to_leaf, context.inspected_chain),
-             true <- issuer_subject_pairs_match?(path_to_leaf, path_inspected),
-             {:ok, inspected} <- resolve_anchor_inspection(anchor, path_inspected, context),
-             true <- issuer_subject_top_matches?(anchor, path_to_leaf, inspected),
-             true <- Enum.all?(certs_in_path, &certificate_policy_allowed?(&1, Map.get(inspected, &1))),
-             true <- post_quantum_path_allowed?(certs_in_path, context.post_quantum, inspected),
-             true <- path_signature_algorithms_match_issuers?(anchor, path_to_leaf, inspected),
-             {:ok, surrogate_anchor, surrogate_path, verified_composite_signatures} <-
-               validate_composite_path(anchor, path_to_leaf, inspected, context) do
-          validate_anchored_path(
-            surrogate_anchor,
-            surrogate_path,
-            context.purpose,
-            verified_composite_signatures
-          ) and dns_constraints_hold_for_uri_sans?(anchor, path_to_leaf, inspected)
-        else
-          _ -> false
-        end
-      end
-    else
-      false
+    cond do
+      context.purpose not in [:generic, :mdoc_issuer] -> false
+      not context.post_quantum and post_quantum_certificate_oids?(anchor) -> false
+      true -> valid_anchored_chain?(anchor, path_to_leaf(chain, anchor), context)
     end
   rescue
     _ -> false
   catch
     _, _ -> false
+  end
+
+  defp valid_anchored_chain?(anchor, path_to_leaf, context) do
+    certs_in_path = Enum.uniq([anchor | path_to_leaf])
+
+    with {:ok, path_inspected} <- resolve_chain_inspections(path_to_leaf, context.inspected_chain),
+         true <- issuer_subject_pairs_match?(path_to_leaf, path_inspected),
+         {:ok, inspected} <- resolve_anchor_inspection(anchor, path_inspected, context),
+         true <- issuer_subject_top_matches?(anchor, path_to_leaf, inspected),
+         true <- Enum.all?(certs_in_path, &certificate_policy_allowed?(&1, Map.get(inspected, &1))),
+         true <- post_quantum_path_allowed?(certs_in_path, context.post_quantum, inspected),
+         true <- path_signature_algorithms_match_issuers?(anchor, path_to_leaf, inspected),
+         {:ok, surrogate_anchor, surrogate_path, verified_composite_signatures} <-
+           validate_composite_path(anchor, path_to_leaf, inspected, context) do
+      validate_anchored_path(
+        surrogate_anchor,
+        surrogate_path,
+        context.purpose,
+        verified_composite_signatures
+      ) and dns_constraints_hold_for_uri_sans?(anchor, path_to_leaf, inspected)
+    else
+      _ -> false
+    end
   end
 
   defp issuer_subject_pairs_match?(certs, inspected) do
@@ -464,21 +462,18 @@ defmodule Attesto.X509 do
         {:ok, path_inspected}
 
       Map.has_key?(context.inspected_chain, anchor) ->
-        case Map.fetch!(context.inspected_chain, anchor) do
-          {:ok, info} -> {:ok, Map.put(path_inspected, anchor, info)}
-          :error -> :error
-        end
+        add_anchor_inspection(path_inspected, anchor, Map.fetch!(context.inspected_chain, anchor))
 
       context.post_quantum and composite_certificate_oids?(anchor) ->
-        case CompositeMLDSA.inspect_certificate(anchor) do
-          {:ok, info} -> {:ok, Map.put(path_inspected, anchor, info)}
-          :error -> :error
-        end
+        add_anchor_inspection(path_inspected, anchor, CompositeMLDSA.inspect_certificate(anchor))
 
       true ->
         {:ok, path_inspected}
     end
   end
+
+  defp add_anchor_inspection(path_inspected, anchor, {:ok, info}), do: {:ok, Map.put(path_inspected, anchor, info)}
+  defp add_anchor_inspection(_path_inspected, _anchor, :error), do: :error
 
   defp validate_composite_path(anchor, path_to_leaf, inspected, _context) when map_size(inspected) == 0 do
     {:ok, anchor, path_to_leaf, MapSet.new()}

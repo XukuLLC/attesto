@@ -117,6 +117,8 @@ defmodule Attesto.X509.CompositeMLDSA do
           plain: tuple()
         }
 
+  defguardp is_openssl(openssl) when is_binary(openssl) and openssl != ""
+
   @spec oids() :: [tuple()]
   def oids, do: @oids
 
@@ -283,7 +285,7 @@ defmodule Attesto.X509.CompositeMLDSA do
   @spec validate_inspected_path(inspected_certificate(), [inspected_certificate()], String.t(), integer()) ::
           {:ok, binary(), [binary()], MapSet.t(binary())} | :error
   def validate_inspected_path(anchor_info, path_infos, openssl, deadline)
-      when is_map(anchor_info) and is_list(path_infos) and is_binary(openssl) and openssl != "" and is_integer(deadline) do
+      when is_map(anchor_info) and is_list(path_infos) and is_openssl(openssl) and is_integer(deadline) do
     with :ok <- validate_child_signatures(path_infos, anchor_info, openssl, deadline),
          :ok <- validate_self_signed_anchor(anchor_info, path_infos, openssl, deadline) do
       waived =
