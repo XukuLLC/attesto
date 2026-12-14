@@ -6,6 +6,27 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## Unreleased
+
+### Security
+
+- Requires optional `mint >= 1.12.0 and < 2.0.0` (was `>= 1.10.2`). Mint 1.12.0
+  fixes EEF-CVE-2026-144982, where a trust store holding a server's own
+  end-entity certificate let the holder of that certificate's key pass for any
+  hostname, and five client resource-exhaustion advisories (EEF-CVE-2026-134902,
+  -140329, -142018, -143856, -144881).
+- Requires optional `plug >= 1.20.6 and < 2.0.0` (was `>= 1.20.4`) for the Plug
+  1.20.5 query, JSON and multipart parser limits (CVE-2026-130409,
+  CVE-2026-135639).
+
+### Behavior change
+
+- With Mint 1.12.0, a trust store passed to `Attesto.PinnedHTTP` in
+  `:transport_opts` that holds only an end-entity certificate that is not
+  self-signed no longer authenticates that server: the TLS handshake fails with
+  `unknown_ca` (before: Mint accepted that server for any hostname; after: pin
+  the issuing CA or a self-signed certificate).
+
 ## [2.39.0] - 2026-12-10
 
 ### Added
