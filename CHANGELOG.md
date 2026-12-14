@@ -6,7 +6,7 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
-## Unreleased
+## [2.39.1] - 2026-12-14
 
 ### Security
 
@@ -21,11 +21,10 @@ defaults in a minor release.
 
 ### Behavior change
 
-- With Mint 1.12.0, a trust store passed to `Attesto.PinnedHTTP` in
-  `:transport_opts` that holds only an end-entity certificate that is not
-  self-signed no longer authenticates that server: the TLS handshake fails with
-  `unknown_ca` (before: Mint accepted that server for any hostname; after: pin
-  the issuing CA or a self-signed certificate).
+- Check the `:transport_opts` trust store for `Attesto.PinnedHTTP`
+  before upgrading. If it contains only a server certificate signed by a
+  separate CA, Mint 1.12.0 rejects the connection with `unknown_ca`. Trust
+  the issuing CA instead. The default OS trust store needs no change.
 
 ## [2.39.0] - 2026-12-10
 
