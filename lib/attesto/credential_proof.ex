@@ -232,7 +232,7 @@ defmodule Attesto.CredentialProof do
   end
 
   # The Issuer's own `c_nonce` (`opts[:nonce]`) doubles as the key
-  # attestation's freshness nonce per OID4VCI Appendix D.1: "If the
+  # attestation's freshness nonce per OID4VCI Appendix F.1: "If the
   # Credential Issuer provided a `c_nonce`, the `nonce` claim in the key
   # attestation MUST be set to a server-provided `c_nonce`." Reusing the same
   # `:now` keeps both checks on one clock reference.

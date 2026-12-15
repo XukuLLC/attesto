@@ -366,7 +366,7 @@ defmodule Attesto.MLDSA do
     end
   end
 
-  # FIPS 204 Algorithm 1 (`ML-DSA.KeyGen_internal`): the expanded private key
+  # FIPS 204 Algorithm 6 (`ML-DSA.KeyGen_internal`): the expanded private key
   # starts with `rho (32) || K (32) || tr (64)` where `(rho, rho', K) = H(seed || k || l, 128)`
   # and `tr = H(pk, 64)` using SHAKE256. Checking these catches corruption of
   # `K` or `tr` that signing alone cannot detect.
