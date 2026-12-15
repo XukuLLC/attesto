@@ -376,7 +376,6 @@ defmodule Attesto.JwtVc do
   defp verify_signature(jwt, header, trusted_jwks, opts) do
     JWS.verify_trusted(jwt, header, trusted_jwks,
       accepted_algs: Keyword.get(opts, :accepted_algs, SigningAlg.allowed()),
-      malformed_key: :reject_set,
       terminal_error: :invalid_signature,
       malformed_result: :halt,
       malformed_error: :invalid_credential,

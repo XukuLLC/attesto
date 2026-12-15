@@ -199,11 +199,11 @@ defmodule Attesto.ClientAssertionTest do
              ClientAssertion.verify(jwt, "", @audience, %{"keys" => [public_jwk(key)]})
   end
 
-  test "rejects the whole trusted set when one candidate JWK is malformed" do
+  test "verifies with the usable JWKS member when another is malformed" do
     key = ec_key()
     jwt = assertion(key)
 
-    assert {:error, :invalid_signature} =
+    assert {:ok, _} =
              ClientAssertion.verify(
                jwt,
                @client_id,

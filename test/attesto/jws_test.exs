@@ -447,6 +447,27 @@ defmodule Attesto.JWSTest do
     end
   end
 
+  test "verifies with the usable member of a heterogeneous JWKS" do
+    signer = JOSE.JWK.generate_key({:ec, "P-256"})
+    kid = "signer"
+    jwt = signed_jwt(signer, kid)
+    valid = public_map(signer, %{"kid" => kid, "alg" => "ES256"})
+
+    for unusable <- [
+          %{"kty" => "unknown"},
+          %{"kty" => "AKP", "alg" => "SLH-DSA-SHA2-128s", "pub" => "AA"},
+          %{"kty" => "EC", "crv" => "P-256"}
+        ] do
+      jwks = %{"keys" => [Map.put(unusable, "kid", kid), valid]}
+
+      assert {:ok, %{"ok" => true}, {^kid, "ES256", %JOSE.JWK{}}} =
+               JWS.verify_trusted(jwt, %{"kid" => kid}, jwks,
+                 ambiguous_kid: :reject,
+                 return_key?: true
+               )
+    end
+  end
+
   test "verify_trusted composes candidate and strict-result policies" do
     signer = JOSE.JWK.generate_key({:ec, "P-256"})
     kid = JOSE.JWK.thumbprint(signer)

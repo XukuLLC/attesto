@@ -304,6 +304,9 @@ defmodule Attesto.JWS do
   including the protocol-specific `:malformed_key`, `:malformed_result`,
   `:terminal_error`, and `:malformed_error` policies.
 
+  By default, a JWK Set object skips unusable entries. Single keys and lists
+  default to rejecting the set. An explicit malformed-key policy takes precedence.
+
   Set `:select_kid` to `false` when a protocol carries one already-validated
   verification key in another protected member and a separate `kid` must not
   participate in candidate selection. It defaults to `true`.
@@ -324,8 +327,13 @@ defmodule Attesto.JWS do
         _missing -> Keyword.delete(candidate_opts, :presented_alg)
       end
 
-    candidates =
-      verification_candidates(keys, candidate_opts)
+    candidate_opts =
+      case keys do
+        %{"keys" => entries} when is_list(entries) -> Keyword.put_new(candidate_opts, :malformed_key, :skip)
+        _other -> candidate_opts
+      end
+
+    candidates = verification_candidates(keys, candidate_opts)
 
     verify_strict(jwt, candidates, opts)
   end

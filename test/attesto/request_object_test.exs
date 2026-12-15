@@ -66,11 +66,11 @@ defmodule Attesto.RequestObjectTest do
     assert params["scope"] == "openid"
   end
 
-  test "rejects the whole trusted set when one candidate JWK is malformed" do
+  test "verifies with the usable JWKS member when another is malformed" do
     key = ec_key()
     jwt = request_object(key)
 
-    assert {:error, :invalid_signature} =
+    assert {:ok, _} =
              RequestObject.verify(
                jwt,
                %{"keys" => [public_jwk(key), %{"not" => "a jwk"}]},

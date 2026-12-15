@@ -14,6 +14,10 @@ defaults in a minor release.
   `aka_vcts` entry was refused with `:vct_mismatch`. Now it is accepted when
   that entry matches `vct_values` (draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.2).
 
+- Previously, several verifiers rejected an entire JWK Set containing an
+  unusable entry. Now they skip unusable entries in JWK Set objects and can
+  verify with a usable member (RFC 7517 §5).
+
 ### Changed
 
 - SD-JWT VC issuance and verification reject invalid `aka_vcts` with

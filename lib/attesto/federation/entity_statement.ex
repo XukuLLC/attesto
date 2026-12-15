@@ -112,7 +112,7 @@ defmodule Attesto.Federation.EntityStatement do
              max_compact_bytes: @max_entity_statement_bytes
            ),
          :ok <- check_header(header, opts),
-         :ok <- validate_trusted_keys(jwks),
+         {:ok, jwks} <- validate_trusted_keys(jwks),
          {:ok, claims} <- verify_signature(jwt, header, jwks, opts),
          :ok <- validate_claims(claims, opts) do
       {:ok, claims}
@@ -267,7 +267,6 @@ defmodule Attesto.Federation.EntityStatement do
   def verify_signed_jwt(jwt, header, jwks, opts, malformed_error) do
     JWS.verify_trusted(jwt, header, jwks,
       accepted_algs: Keyword.get(opts, :accepted_algs, SigningAlg.allowed()),
-      malformed_key: :reject_set,
       terminal_error: :invalid_signature,
       malformed_result: :halt,
       malformed_error: malformed_error,
@@ -425,9 +424,13 @@ defmodule Attesto.Federation.EntityStatement do
     end
   end
 
+  defp validate_trusted_keys(%{"keys" => keys}) when is_list(keys) do
+    keys |> Enum.filter(&valid_public_key_map?/1) |> validate_trusted_keys()
+  end
+
   defp validate_trusted_keys(jwks) do
     case normalize_keys(jwks) do
-      [_ | _] = keys -> if valid_key_maps?(keys), do: :ok, else: {:error, :invalid_signature}
+      [_ | _] = keys -> if valid_key_maps?(keys), do: {:ok, keys}, else: {:error, :invalid_signature}
       _other -> {:error, :invalid_signature}
     end
   end
