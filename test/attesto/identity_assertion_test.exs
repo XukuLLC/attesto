@@ -2,7 +2,7 @@ defmodule Attesto.IdentityAssertionTest do
   use ExUnit.Case, async: true
 
   alias Attesto.IdentityAssertion
-  alias Attesto.Test.JWT
+  alias Attesto.Test.{Factory, JWT}
 
   @iss "https://idp.example.com"
   @aud "https://as.example.com"
@@ -63,14 +63,14 @@ defmodule Attesto.IdentityAssertionTest do
       assert {:ok, _claims} = IdentityAssertion.verify(jwt, public_jwks(key, "ES256"), opts())
     end
 
-    test "rejects the whole trusted set when one candidate JWK is malformed" do
+    test "ignores unsupported trusted keys and rejects a set containing a malformed key" do
       key = ec_key()
       jwt = assertion(key, "ES256")
-      {_kty, trusted} = JOSE.JWK.to_public_map(key)
-      trusted = Map.merge(trusted, %{"kid" => JOSE.JWK.thumbprint(key), "alg" => "ES256"})
+      jwks = Factory.mixed_jwks(public_jwks(key, "ES256"))
+      malformed = Factory.with_malformed_ec_key(jwks)
 
-      assert {:error, :invalid_signature} =
-               IdentityAssertion.verify(jwt, %{"keys" => [trusted, %{"not" => "a jwk"}]}, opts())
+      assert {:ok, _} = IdentityAssertion.verify(jwt, jwks, opts())
+      assert {:error, :invalid_signature} = IdentityAssertion.verify(jwt, malformed, opts())
     end
 
     test "carries optional claims (scope, email) through" do

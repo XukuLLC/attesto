@@ -161,6 +161,8 @@ defmodule Attesto.SdJwtVc do
     # the subject claims may be selectively disclosed.
     claims = Map.merge(subject_claims, registered)
 
+    validate_aka_vcts!(claims)
+
     signing_options =
       [
         disclosable: disclosable,
@@ -172,6 +174,20 @@ defmodule Attesto.SdJwtVc do
       |> maybe_put_kid(opts)
 
     SdJwt.issue(claims, signing_options)
+  end
+
+  # An issuer that puts a malformed `aka_vcts` in a credential has a
+  # configuration error, like a bad `:typ` or `:status`; raise as those do.
+  defp validate_aka_vcts!(claims) do
+    case validate_aka_vcts(claims) do
+      :ok ->
+        :ok
+
+      {:error, :invalid_aka_vcts} ->
+        raise ArgumentError,
+              "Attesto.SdJwtVc aka_vcts must be a non-empty list of non-empty strings " <>
+                "that does not contain the vct value; got #{inspect(Map.get(claims, "aka_vcts"))}"
+    end
   end
 
   defp put_signing_source(options, opts) do
@@ -313,12 +329,24 @@ defmodule Attesto.SdJwtVc do
             Map.fetch(base.claims, claim) !== Map.fetch(signed_claims, claim)
           end)
 
-        if disclosed_registered?, do: {:error, :disclosed_registered_claim}, else: :ok
+        if disclosed_registered?, do: {:error, :disclosed_registered_claim}, else: validate_aka_vcts(signed_claims)
 
       _invalid ->
         {:error, :invalid_signature}
     end
   end
+
+  defp validate_aka_vcts(%{"aka_vcts" => aliases, "vct" => vct}) do
+    if is_list(aliases) and aliases != [] and
+         Enum.all?(aliases, &(is_binary(&1) and &1 != "" and &1 != vct)) do
+      :ok
+    else
+      {:error, :invalid_aka_vcts}
+    end
+  end
+
+  defp validate_aka_vcts(%{"aka_vcts" => _}), do: {:error, :invalid_aka_vcts}
+  defp validate_aka_vcts(_claims), do: :ok
 
   defp credential_issuer(base, opts) do
     case Keyword.get(opts, :issuer_identity, :claim) do

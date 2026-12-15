@@ -447,6 +447,25 @@ defmodule Attesto.JWSTest do
     end
   end
 
+  test "verify_trusted skips unsupported keys and rejects malformed sets by default" do
+    signer = JOSE.JWK.generate_key({:ec, "P-256"})
+    kid = "signer"
+    jwt = signed_jwt(signer, kid)
+    header = %{"kid" => kid}
+    valid = public_map(signer, %{"kid" => kid, "alg" => "ES256"})
+    jwks = Factory.mixed_jwks(%{"keys" => [valid]})
+    malformed = Factory.with_malformed_ec_key(jwks)
+    opts = [ambiguous_kid: :reject, return_key?: true]
+
+    assert {:ok, %{"ok" => true}, {^kid, "ES256", %JOSE.JWK{}}} =
+             JWS.verify_trusted(jwt, header, jwks, opts)
+
+    assert {:error, :invalid_signature} = JWS.verify_trusted(jwt, header, malformed, opts)
+
+    assert {:ok, %{"ok" => true}, {^kid, "ES256", %JOSE.JWK{}}} =
+             JWS.verify_trusted(jwt, header, malformed, [malformed_key: :skip] ++ opts)
+  end
+
   test "verify_trusted composes candidate and strict-result policies" do
     signer = JOSE.JWK.generate_key({:ec, "P-256"})
     kid = JOSE.JWK.thumbprint(signer)

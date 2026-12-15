@@ -24,7 +24,6 @@ defmodule Attesto.Federation.EntityStatement do
   @typ "entity-statement+jwt"
   @default_lifetime_seconds 3600
   @max_entity_statement_bytes 256 * 1_024
-  @private_jwk_members ~w(d p q dp dq qi oth k)
   @minimum_rsa_bits 2048
 
   @type signing_key :: module() | String.t()
@@ -112,7 +111,7 @@ defmodule Attesto.Federation.EntityStatement do
              max_compact_bytes: @max_entity_statement_bytes
            ),
          :ok <- check_header(header, opts),
-         :ok <- validate_trusted_keys(jwks),
+         {:ok, jwks} <- validate_trusted_keys(jwks),
          {:ok, claims} <- verify_signature(jwt, header, jwks, opts),
          :ok <- validate_claims(claims, opts) do
       {:ok, claims}
@@ -197,7 +196,7 @@ defmodule Attesto.Federation.EntityStatement do
   end
 
   defp validate_build_claims!(claims, context) do
-    with :ok <- validate_required_claims(claims),
+    with :ok <- validate_required_claims(claims, :strict),
          :ok <- validate_claim_placement(claims),
          :ok <- validate_optional_claims(claims),
          :ok <- validate_self_signing_key(claims, context) do
@@ -276,7 +275,7 @@ defmodule Attesto.Federation.EntityStatement do
   end
 
   defp validate_claims(claims, opts) do
-    with :ok <- validate_required_claims(claims),
+    with :ok <- validate_required_claims(claims, :skip_unusable),
          :ok <- validate_claim_placement(claims),
          :ok <- validate_optional_claims(claims),
          :ok <- validate_expected_entity(claims, opts) do
@@ -284,13 +283,13 @@ defmodule Attesto.Federation.EntityStatement do
     end
   end
 
-  defp validate_required_claims(claims) do
+  defp validate_required_claims(claims, key_policy) do
     with true <- entity_identifier?(Map.get(claims, "iss")),
          true <- entity_identifier?(Map.get(claims, "sub")),
          true <- NumericDate.valid?(Map.get(claims, "iat"), non_negative: true),
          true <- NumericDate.valid?(Map.get(claims, "exp"), non_negative: true),
          true <- Map.fetch!(claims, "exp") > Map.fetch!(claims, "iat"),
-         true <- valid_embedded_jwks?(Map.get(claims, "jwks")) do
+         true <- valid_embedded_jwks?(Map.get(claims, "jwks"), key_policy) do
       :ok
     else
       _other -> {:error, :invalid_entity_statement}
@@ -426,25 +425,28 @@ defmodule Attesto.Federation.EntityStatement do
   end
 
   defp validate_trusted_keys(jwks) do
-    case normalize_keys(jwks) do
-      [_ | _] = keys -> if valid_key_maps?(keys), do: :ok, else: {:error, :invalid_signature}
-      _other -> {:error, :invalid_signature}
-    end
+    keys = jwks |> normalize_keys() |> Enum.reject(&JWS.unusable_public_jwk?/1)
+    if valid_key_maps?(keys), do: {:ok, keys}, else: {:error, :invalid_signature}
   end
 
-  defp valid_embedded_jwks?(%{"keys" => [_ | _] = keys}), do: valid_key_maps?(keys)
-  defp valid_embedded_jwks?(_jwks), do: false
+  defp valid_embedded_jwks?(%{"keys" => keys}, :strict) when is_list(keys), do: valid_key_maps?(keys)
+
+  defp valid_embedded_jwks?(%{"keys" => keys}, :skip_unusable) when is_list(keys) do
+    match?({:ok, _}, validate_trusted_keys(keys))
+  end
+
+  defp valid_embedded_jwks?(_jwks, _policy), do: false
 
   defp valid_key_maps?(keys) do
     kids = Enum.map(keys, &key_kid/1)
 
-    Enum.all?(keys, &valid_public_key_map?/1) and
+    keys != [] and Enum.all?(keys, &valid_public_key_map?/1) and
       Enum.all?(kids, &(is_binary(&1) and &1 != "")) and
       length(kids) == length(Enum.uniq(kids))
   end
 
   defp valid_public_key_map?(key) when is_map(key) do
-    with false <- Enum.any?(@private_jwk_members, &Map.has_key?(key, &1)),
+    with false <- Key.private_members?(key),
          true <- SigningAlg.rsa_params_ok?(key),
          {:ok, alg} <- trusted_key_alg(key),
          {:ok, %JOSE.JWK{}} <-
@@ -481,6 +483,7 @@ defmodule Attesto.Federation.EntityStatement do
 
   defp infer_trusted_key_alg(_key), do: :error
 
+  defp normalize_keys(%{"kty" => _kty} = key), do: [key]
   defp normalize_keys(%{"keys" => keys}) when is_list(keys), do: keys
   defp normalize_keys(keys) when is_list(keys), do: keys
   defp normalize_keys(%{} = key), do: [key]

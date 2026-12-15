@@ -3,7 +3,7 @@ defmodule Attesto.VpTokenTest do
   use ExUnit.Case, async: true
 
   alias Attesto.{Cose, JWS, Mdoc, SdJwt, SdJwtVc, VpToken}
-  alias Attesto.Test.CoseFixture
+  alias Attesto.Test.{CoseFixture, Factory}
 
   @doc_type "org.iso.18013.5.1.mDL"
   @mdl_namespace "org.iso.18013.5.1"
@@ -35,7 +35,7 @@ defmodule Attesto.VpTokenTest do
 
     vc =
       SdJwtVc.issue([iss: "https://issuer.example", vct: "identity", pem: issuer_pem],
-        claims: %{"given_name" => "Alice", "family_name" => "Example"},
+        claims: Map.merge(%{"given_name" => "Alice", "family_name" => "Example"}, opts[:extra_claims] || %{}),
         cnf: %{"jwk" => holder_jwk},
         iat: now
       )
@@ -604,6 +604,19 @@ defmodule Attesto.VpTokenTest do
       assert result.device_namespaces == %{}
     end
 
+    test "mdoc tries the next issuer key after an unsupported or malformed JWKS entry" do
+      ctx = mdoc_valid_context()
+      mixed = Factory.mixed_jwks(%{"keys" => [ctx.issuer_jwk]})
+      %{"keys" => [bad_ec, unknown_type, unknown_akp, _issuer]} = malformed = Factory.with_malformed_ec_key(mixed)
+      unusable = %{"keys" => [bad_ec, unknown_type, unknown_akp]}
+      opts = [nonce: ctx.nonce, audience: ctx.audience, response_uri: ctx.response_uri, now: ctx.now]
+      token = %{"mdl" => [ctx.device_response]}
+
+      assert {:ok, _} = VpToken.verify(token, [issuer_jwks: mixed] ++ opts)
+      assert {:ok, _} = VpToken.verify(token, [issuer_jwks: malformed] ++ opts)
+      assert {:error, {"mdl", _}} = VpToken.verify(token, [issuer_jwks: unusable] ++ opts)
+    end
+
     test "detects mso_mdoc by encoding when :formats is omitted" do
       mctx = mdoc_valid_context()
 
@@ -791,6 +804,11 @@ defmodule Attesto.VpTokenTest do
     test "accepts a credential whose vct is in the query's vct_values" do
       ctx = valid_context()
       assert {:ok, %{"id" => _}} = verify_with_constraints(ctx, %{"id" => %{vct_values: ["identity"]}})
+    end
+
+    test "accepts an issuer-signed alias in the query's vct_values" do
+      ctx = valid_context(extra_claims: %{"aka_vcts" => ["alias", "alias"]})
+      assert {:ok, %{"id" => _}} = verify_with_constraints(ctx, %{"id" => %{vct_values: ["alias"]}})
     end
 
     test "rejects a validly-signed credential of the wrong type (vct not in vct_values)" do

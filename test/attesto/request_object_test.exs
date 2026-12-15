@@ -4,7 +4,7 @@ defmodule Attesto.RequestObjectTest do
 
   alias Attesto.RequestObject
   alias Attesto.RequestObject.Policy
-  alias Attesto.Test.JWT
+  alias Attesto.Test.{Factory, JWT}
 
   @client_id "client-123"
   @issuer @client_id
@@ -66,16 +66,14 @@ defmodule Attesto.RequestObjectTest do
     assert params["scope"] == "openid"
   end
 
-  test "rejects the whole trusted set when one candidate JWK is malformed" do
+  test "ignores unsupported trusted keys and rejects a set containing a malformed key" do
     key = ec_key()
     jwt = request_object(key)
+    jwks = Factory.mixed_jwks(%{"keys" => [public_jwk(key)]})
+    malformed = Factory.with_malformed_ec_key(jwks)
 
-    assert {:error, :invalid_signature} =
-             RequestObject.verify(
-               jwt,
-               %{"keys" => [public_jwk(key), %{"not" => "a jwk"}]},
-               base_opts()
-             )
+    assert {:ok, _} = RequestObject.verify(jwt, jwks, base_opts())
+    assert {:error, :invalid_signature} = RequestObject.verify(jwt, malformed, base_opts())
   end
 
   describe ":accepted_algs" do

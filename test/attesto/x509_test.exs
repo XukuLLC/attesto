@@ -304,6 +304,26 @@ defmodule Attesto.X509Test do
              X509.verify(issuer.chain, trusted_certificates: issuer.anchors, purpose: :mdoc_issuer)
   end
 
+  test "rejects unrecognized critical extensions on the leaf and intermediate", ctx do
+    for critical <- [false, true] do
+      extension = {:Extension, {1, 2, 3, 4}, critical, <<5, 0>>}
+
+      for chain_opts <- [
+            [peer: [extensions: [extension]]],
+            [intermediates: [[key: Fixture.curve(), extensions: [extension]]]]
+          ] do
+        issuer = Fixture.chain(ctx.root, chain_opts)
+        result = X509.verify(issuer.chain, trusted_certificates: issuer.anchors)
+
+        if critical do
+          assert {:error, :untrusted_certificate} = result
+        else
+          assert {:ok, _} = result
+        end
+      end
+    end
+  end
+
   describe "trust anchor constraints and weak signatures" do
     test "pinned end-entity certificate cannot issue child certificates" do
       anchor_key = :public_key.generate_key(Fixture.curve())

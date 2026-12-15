@@ -3,7 +3,7 @@ defmodule Attesto.ClientAssertionTest do
   use ExUnit.Case, async: false
 
   alias Attesto.ClientAssertion
-  alias Attesto.Test.JWT
+  alias Attesto.Test.{Factory, JWT}
 
   @client_id "client-123"
   @audience "https://issuer.example/oauth/token"
@@ -199,17 +199,14 @@ defmodule Attesto.ClientAssertionTest do
              ClientAssertion.verify(jwt, "", @audience, %{"keys" => [public_jwk(key)]})
   end
 
-  test "rejects the whole trusted set when one candidate JWK is malformed" do
+  test "ignores unsupported trusted keys and rejects a set containing a malformed key" do
     key = ec_key()
     jwt = assertion(key)
+    jwks = Factory.mixed_jwks(%{"keys" => [public_jwk(key)]})
+    malformed = Factory.with_malformed_ec_key(jwks)
 
-    assert {:error, :invalid_signature} =
-             ClientAssertion.verify(
-               jwt,
-               @client_id,
-               @audience,
-               %{"keys" => [public_jwk(key), %{"not" => "a jwk"}]}
-             )
+    assert {:ok, _} = ClientAssertion.verify(jwt, @client_id, @audience, jwks)
+    assert {:error, :invalid_signature} = ClientAssertion.verify(jwt, @client_id, @audience, malformed)
   end
 
   test "verifies against a trusted set that also publishes encryption keys" do

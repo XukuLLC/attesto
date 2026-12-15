@@ -11,6 +11,8 @@ defmodule Attesto.MLDSA do
   remains available on earlier supported OTP releases, while signing and key
   generation/import fail with `{:error, :unsupported}` and `verify/3` returns
   `false`.
+  On OTP 29.2 linked with OpenSSL 4.1.1, signing with no options uses
+  the empty context and randomized (hedged) signing (FIPS 204 §5.2).
   """
 
   @algorithms %{
@@ -364,7 +366,7 @@ defmodule Attesto.MLDSA do
     end
   end
 
-  # FIPS 204 Algorithm 1 (`ML-DSA.KeyGen_internal`): the expanded private key
+  # FIPS 204 Algorithm 6 (`ML-DSA.KeyGen_internal`): the expanded private key
   # starts with `rho (32) || K (32) || tr (64)` where `(rho, rho', K) = H(seed || k || l, 128)`
   # and `tr = H(pk, 64)` using SHAKE256. Checking these catches corruption of
   # `K` or `tr` that signing alone cannot detect.

@@ -245,6 +245,38 @@ defmodule Attesto.StatusListTest do
     end
   end
 
+  for invalid_iat <- [:missing, "1700000000"] do
+    @invalid_iat invalid_iat
+
+    test "verify/3 rejects #{@invalid_iat} iat", %{jwks: jwks} do
+      token = token_with_invalid_iat(@invalid_iat)
+
+      assert {:error, :invalid_status_list} = StatusList.verify(token, jwks, [])
+    end
+
+    test "resolve/4 rejects #{@invalid_iat} iat", %{jwks: jwks} do
+      token = token_with_invalid_iat(@invalid_iat)
+      resolver = fn @uri -> {:ok, token} end
+
+      assert {:error, :invalid_status_list} = StatusList.resolve(StatusList.reference(@uri, 0), resolver, jwks, [])
+    end
+  end
+
+  test "inspection can explicitly allow missing iat but still rejects non-integer iat", %{jwks: jwks} do
+    assert {:ok, _} = StatusList.verify(token_with_invalid_iat(:missing), jwks, require_iat: false)
+
+    assert {:error, :invalid_status_list} =
+             StatusList.verify(token_with_invalid_iat("1700000000"), jwks, require_iat: false)
+  end
+
+  defp token_with_invalid_iat(:missing) do
+    StatusList.sign(TestKeystore, Map.delete(valid_claims([1]), "iat"))
+  end
+
+  defp token_with_invalid_iat(value) do
+    StatusList.sign(TestKeystore, Map.put(valid_claims([1]), "iat", value))
+  end
+
   describe "reference/2 and resolve/4" do
     test "builds the reference claim and resolves its status", %{jwks: jwks} do
       token = StatusList.issue(TestKeystore, @uri, [0, 2, 1, 3], bits: 2, now: 1_700_000_000)
@@ -261,6 +293,33 @@ defmodule Attesto.StatusListTest do
       assert {:ok, 1} = StatusList.resolve(reference, resolver, fn @uri -> {:ok, jwks} end)
     end
 
+    test "accepts additional members in JSON and CBOR status list references", %{jwks: jwks} do
+      now = 1_700_000_000
+      reference = %{"status_list" => %{"idx" => 0, "uri" => @uri, "extra" => true}}
+      jwt = StatusList.issue(TestKeystore, @uri, [0], now: now)
+      cwt = StatusList.issue_cwt(TestKeystore.signing_pem(), @uri, [0], now: now)
+
+      assert {:ok, 0} = StatusList.resolve(Jason.decode!(Jason.encode!(reference)), fn @uri -> {:ok, jwt} end, jwks)
+      {:ok, decoded, <<>>} = CBOR.decode(CBOR.encode(reference))
+
+      assert :ok =
+               StatusList.check_status(decoded, fn @uri, "application/statuslist+cwt" -> {:ok, cwt} end, jwks,
+                 now: now,
+                 format: :cwt
+               )
+    end
+
+    test "CWT status lists try the next key after an unsupported or malformed JWKS entry", %{jwks: jwks} do
+      cwt = StatusList.issue_cwt(TestKeystore.signing_pem(), @uri, [0])
+      mixed = Factory.mixed_jwks(jwks)
+      %{"keys" => [bad_ec, unknown_type, unknown_akp | _]} = malformed = Factory.with_malformed_ec_key(mixed)
+      unusable = %{"keys" => [bad_ec, unknown_type, unknown_akp]}
+
+      assert {:ok, _} = StatusList.verify_cwt(cwt, mixed)
+      assert {:ok, _} = StatusList.verify_cwt(cwt, malformed)
+      assert {:error, :invalid_signature} = StatusList.verify_cwt(cwt, unusable)
+    end
+
     test "propagates a resolver error", %{jwks: jwks} do
       resolver = fn @uri -> {:error, :status_service_unavailable} end
 
@@ -268,7 +327,7 @@ defmodule Attesto.StatusListTest do
                StatusList.resolve(StatusList.reference(@uri, 0), resolver, jwks)
     end
 
-    test "rejects an out-of-bounds index in StatusList.resolve/4 (draft-ietf-oauth-status-list-21 §8.3)",
+    test "rejects an out-of-bounds index in StatusList.resolve/4 (draft-ietf-oauth-status-list-22 §8.3)",
          %{jwks: jwks} do
       token = StatusList.issue(TestKeystore, @uri, [0, 2, 1, 3], bits: 2, now: 1_700_000_000)
       resolver = fn @uri -> {:ok, token} end
@@ -277,7 +336,7 @@ defmodule Attesto.StatusListTest do
                StatusList.resolve(StatusList.reference(@uri, 4), resolver, jwks)
     end
 
-    test "does not invoke status resolution once referenced-token validation fails (draft-ietf-oauth-status-list-21 §8.3)",
+    test "does not invoke status resolution once referenced-token validation fails (draft-ietf-oauth-status-list-22 §8.3)",
          %{jwks: jwks} do
       test_pid = self()
       now = 1_700_000_000

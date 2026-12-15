@@ -214,6 +214,21 @@ defmodule Attesto.SdJwtVcTest do
       assert {:error, :missing_vct} = SdJwtVc.verify(no_vct, jwk)
     end
 
+    test "rejects invalid aka_vcts at issuance and verification" do
+      {pem, jwk} = keypair()
+
+      for aliases <- [nil, [], "other", [1], [""], ["other", "type"]] do
+        assert_raise ArgumentError, ~r/aka_vcts must be a non-empty list/, fn ->
+          SdJwtVc.issue([iss: "iss", vct: "type", pem: pem], claims: %{"aka_vcts" => aliases})
+        end
+
+        token =
+          SdJwt.issue(%{"iss" => "iss", "vct" => "type", "aka_vcts" => aliases}, pem: pem, typ: "dc+sd-jwt")
+
+        assert {:error, :invalid_aka_vcts} = SdJwtVc.verify(token, jwk)
+      end
+    end
+
     test "rejects registered claims reconstructed from disclosures" do
       {pem, jwk} = keypair()
       now = System.system_time(:second)

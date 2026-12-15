@@ -6,6 +6,60 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## Unreleased
+
+### Security
+
+- Require the issued-at claim when verifying JWT Status List Tokens
+  (draft-ietf-oauth-status-list-22 §5.1).
+
+### Behavior change
+
+- Previously, the resource-server plugs split verified scope claims on any
+  whitespace. Now they split on ASCII spaces only, and a claim containing
+  any invalid scope token grants no scopes (RFC 6749 §3.3).
+
+- Previously, JWT Status List verification and resolution accepted signed
+  tokens without `iat` by default. Now they refuse those tokens with
+  `{:error, :invalid_status_list}` (draft-ietf-oauth-status-list-22 §5.1).
+  Pass `require_iat: false` when inspecting a token that may omit the claim.
+
+- Previously, nonempty Bearer and DPoP header credentials outside the
+  token68 grammar could reach the verifier. Now malformed credentials
+  are refused before DPoP proof handling or token verification
+  (RFC 6750 §2.1, RFC 9110 §11.2, RFC 9449 §7.1, and
+  draft-ietf-oauth-v2-1-18 §1.4).
+
+- Previously, a credential offered on the strength of an issuer-signed
+  `aka_vcts` entry was refused with `:vct_mismatch`. Now it is accepted when
+  that entry matches `vct_values` (draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.2).
+
+### Changed
+
+- SD-JWT VC verification refuses a malformed `aka_vcts` (not a non-empty list
+  of non-empty strings, or containing the `vct` value) with
+  `{:error, :invalid_aka_vcts}`, and `Attesto.SdJwtVc.issue/2` raises
+  `ArgumentError` for one (draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.2).
+
+- Requires optional `mint >= 1.12.1 and < 2.0.0` (was `>= 1.12.0`). Mint 1.12.0
+  raised a `MatchError` on every HTTPS connection that used the default trust
+  store when the operating system's store held a certificate OTP cannot decode
+  as a plain certificate, as the macOS System keychain can; 1.12.1 leaves such
+  certificates out of the trust anchors.
+  `Attesto.PinnedHTTP` requests whose `:transport_opts` name no trust store
+  use that default.
+
+### Fixed
+
+- Federation Entity Statement verification ignores well-formed public JWKs
+  intended for another purpose or using an unsupported key type, curve, or
+  algorithm in trusted issuer and embedded subject key sets (RFC 7517 §5).
+
+### Deprecated
+
+- The `:ascii_whitespace` mode of `Attesto.Scope.parse/2` is deprecated
+  and will be removed in 3.0.
+
 ## [2.39.1] - 2026-12-14
 
 ### Security

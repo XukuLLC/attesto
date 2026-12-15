@@ -476,7 +476,8 @@ if Code.ensure_loaded?(Plug.Conn) do
 
     @doc """
     Parse an HTTP `Authorization` header value into `{:ok, :bearer | :dpop, token}`
-    or `:malformed`. Trims whitespace around the credential.
+    or `:malformed`. Requires a token68 credential, allowing extra spaces after the scheme
+    and optional HTTP whitespace at the end of the field.
     """
     @spec parse_authorization(term()) :: {:ok, :bearer | :dpop, String.t()} | :malformed
     def parse_authorization(value) when is_binary(value) do
@@ -505,10 +506,12 @@ if Code.ensure_loaded?(Plug.Conn) do
       end
     end
 
+    @token68 ~r/\A *([A-Za-z0-9._~+\/-]+=*)[ \t]*\z/
+
     defp authorization_token(scheme, token) do
-      case String.trim(token) do
-        "" -> :malformed
-        token -> {:ok, scheme, token}
+      case Regex.run(@token68, token, capture: :all_but_first) do
+        [credential] -> {:ok, scheme, credential}
+        nil -> :malformed
       end
     end
 

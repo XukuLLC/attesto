@@ -380,13 +380,13 @@ defmodule Attesto.VpToken do
   end
 
   defp check_result(%{vct: vct, claims: claims}, :sd_jwt_vc, constraint) do
-    with :ok <- check_type(vct, Map.get(constraint, :vct_values), :vct_mismatch) do
+    with :ok <- check_type([vct | Map.get(claims, "aka_vcts", [])], Map.get(constraint, :vct_values), :vct_mismatch) do
       check_claims(claims, Map.get(constraint, :claims), Map.get(constraint, :claim_sets), :sd_jwt_vc)
     end
   end
 
   defp check_result(%{doc_type: doc_type, namespaces: namespaces}, :mso_mdoc, constraint) do
-    with :ok <- check_type(doc_type, Map.get(constraint, :doctype_values), :doctype_mismatch) do
+    with :ok <- check_type([doc_type], Map.get(constraint, :doctype_values), :doctype_mismatch) do
       check_claims(namespaces, Map.get(constraint, :claims), Map.get(constraint, :claim_sets), :mso_mdoc)
     end
   end
@@ -401,7 +401,7 @@ defmodule Attesto.VpToken do
   defp check_type(_actual, nil, _error), do: :ok
 
   defp check_type(actual, allowed, error) when is_list(allowed) and allowed != [] do
-    if actual in allowed, do: :ok, else: {:error, error}
+    if Enum.any?(actual, &(&1 in allowed)), do: :ok, else: {:error, error}
   end
 
   defp check_type(_actual, _malformed, error), do: {:error, error}

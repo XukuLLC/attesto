@@ -49,6 +49,25 @@ defmodule Attesto.Plug.RequireScopesTest do
   end
 
   describe "call/2" do
+    for scope <- ["a b", " a  b "] do
+      test "accepts a verified claim with ASCII spaces: #{inspect(scope)}" do
+        response = RequireScopes.call(with_claims(%{"scope" => unquote(scope)}), RequireScopes.init(["a"]))
+
+        refute response.halted
+        assert response.status == nil
+      end
+    end
+
+    for scope <- ["a\tb", "a\nb", "a\rb", "a b\"c", "a b\\c", "a café"] do
+      test "refuses all grants from a malformed verified claim: #{inspect(scope)}" do
+        response = RequireScopes.call(with_claims(%{"scope" => unquote(scope)}), RequireScopes.init(["a"]))
+
+        assert response.halted
+        assert response.status == 403
+        assert JSON.decode!(response.resp_body)["error"] == "insufficient_scope"
+      end
+    end
+
     test "passes through (conn not halted) when scope covers the requirement" do
       opts = RequireScopes.init(["documents.read"])
 

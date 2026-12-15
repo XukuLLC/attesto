@@ -138,9 +138,11 @@ defmodule Attesto.Scope do
   The default `:ascii_space` mode preserves the RFC scope behavior used by
   the authorization and CIBA request paths: only the literal ASCII space is
   a separator, so tabs and newlines remain inside a token for the subsequent
-  `valid_list?/2` check. `:ascii_whitespace` is available for the resource
-  server plug, whose existing behavior split on the regular-expression
-  `\\s+`.
+  `valid_list?/2` check.
+
+  The `:ascii_whitespace` mode, which splits on the regular expression
+  `\\s+`, is deprecated and will be removed in 3.0. No caller in this
+  package uses it.
 
   An empty value returns `[]` by default. Pass `allow_empty?: false` to return
   `:empty` instead. The input is intentionally restricted to binaries so

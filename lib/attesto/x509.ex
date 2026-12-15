@@ -971,6 +971,7 @@ defmodule Attesto.X509 do
     if @mdoc_document_signer_oid in purposes, do: {:valid, state}, else: {:unknown, state}
   end
 
+  # RFC 5280 §6.1.5 (erratum 9259): OTP rejects unhandled critical extensions, including on the leaf.
   defp verify_cert_extension(_cert, _der, {:extension, _extension}, state), do: {:unknown, state}
 
   defp verify_cert_extension(_cert, _der, valid, state) when valid in [:valid, :valid_peer], do: {:valid, state}
