@@ -8,7 +8,17 @@ defaults in a minor release.
 
 ## Unreleased
 
+### Security
+
+- Require the issued-at claim when verifying JWT Status List Tokens
+  (draft-ietf-oauth-status-list-22 §5.1).
+
 ### Behavior change
+
+- Previously, JWT Status List verification and resolution accepted signed
+  tokens without `iat` by default. Now they refuse those tokens with
+  `{:error, :invalid_status_list}` (draft-ietf-oauth-status-list-22 §5.1).
+  Pass `require_iat: false` when inspecting a token that may omit the claim.
 
 - Previously, a credential offered on the strength of an issuer-signed
   `aka_vcts` entry was refused with `:vct_mismatch`. Now it is accepted when

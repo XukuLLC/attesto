@@ -200,13 +200,16 @@ defmodule Attesto.StatusList do
 
   `:accepted_algs` limits the trusted signing algorithms. By default all
   asymmetric algorithms supported by Attesto are accepted.
+
+  JWT Status List Tokens must have an integer `iat`. Pass
+  `require_iat: false` only when inspecting a token that may omit it.
   """
   @spec verify(String.t(), map() | [map()] | nil, keyword()) ::
           {:ok, verified()} | {:error, atom()}
   def verify(token, jwks, opts \\ [])
 
   def verify(token, jwks, opts) when is_binary(token) do
-    opts = MapParams.ensure_keyword!(opts)
+    opts = opts |> MapParams.ensure_keyword!() |> Keyword.put_new(:require_iat, true)
 
     with {:ok, header} <-
            JWS.protected_header(token,
@@ -273,7 +276,7 @@ defmodule Attesto.StatusList do
 
     with :ok <- check_numeric_date_exp(claims, "exp", now, leeway),
          :ok <- check_numeric_date_nbf(claims, "nbf", now, leeway),
-         :ok <- check_numeric_date_iat(claims, "iat", now, leeway, Keyword.get(opts, :require_iat, false)) do
+         :ok <- check_numeric_date_iat(claims, "iat", now, leeway, Keyword.fetch!(opts, :require_iat)) do
       check_optional_ttl(Map.fetch(claims, "ttl"))
     end
   end
@@ -349,6 +352,8 @@ defmodule Attesto.StatusList do
   `resolver` fetches the Status List Token for a URI and returns
   `{:ok, token}`. The third argument may be trusted JWKS directly or a
   function that resolves the trusted JWKS for that URI.
+
+  JWT Status List Tokens must have an integer `iat`, as in `verify/3`.
 
   A Status List Token without an `exp` claim is treated as non-expiring by
   `verify/3` (matching `draft-ietf-oauth-status-list` §11.5). The host's

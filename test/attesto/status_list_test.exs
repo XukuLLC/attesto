@@ -245,6 +245,38 @@ defmodule Attesto.StatusListTest do
     end
   end
 
+  for invalid_iat <- [:missing, "1700000000"] do
+    @invalid_iat invalid_iat
+
+    test "verify/3 rejects #{@invalid_iat} iat", %{jwks: jwks} do
+      token = token_with_invalid_iat(@invalid_iat)
+
+      assert {:error, :invalid_status_list} = StatusList.verify(token, jwks, [])
+    end
+
+    test "resolve/4 rejects #{@invalid_iat} iat", %{jwks: jwks} do
+      token = token_with_invalid_iat(@invalid_iat)
+      resolver = fn @uri -> {:ok, token} end
+
+      assert {:error, :invalid_status_list} = StatusList.resolve(StatusList.reference(@uri, 0), resolver, jwks, [])
+    end
+  end
+
+  test "inspection can explicitly allow missing iat but still rejects non-integer iat", %{jwks: jwks} do
+    assert {:ok, _} = StatusList.verify(token_with_invalid_iat(:missing), jwks, require_iat: false)
+
+    assert {:error, :invalid_status_list} =
+             StatusList.verify(token_with_invalid_iat("1700000000"), jwks, require_iat: false)
+  end
+
+  defp token_with_invalid_iat(:missing) do
+    StatusList.sign(TestKeystore, Map.delete(valid_claims([1]), "iat"))
+  end
+
+  defp token_with_invalid_iat(value) do
+    StatusList.sign(TestKeystore, Map.put(valid_claims([1]), "iat", value))
+  end
+
   describe "reference/2 and resolve/4" do
     test "builds the reference claim and resolves its status", %{jwks: jwks} do
       token = StatusList.issue(TestKeystore, @uri, [0, 2, 1, 3], bits: 2, now: 1_700_000_000)
