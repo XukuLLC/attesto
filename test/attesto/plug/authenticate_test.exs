@@ -332,6 +332,66 @@ defmodule Attesto.Plug.AuthenticateTest do
       assert JSON.decode!(conn.resp_body)["error"] == "invalid_token"
     end
 
+    for scheme <- ["Bearer", "DPoP"], credential <- ["one two", "one:two", "one=two", ""] do
+      @scheme scheme
+      @credential credential
+
+      test "#{@scheme} rejects malformed credential #{inspect(@credential)} before proof or verification" do
+        owner = self()
+
+        conn =
+          [{"authorization", @scheme <> " " <> @credential}]
+          |> request()
+          |> Authenticate.call(
+            Authenticate.init(config: :remote_issuer, verify: {__MODULE__, :verify_callback, [owner]})
+          )
+
+        assert conn.halted
+        assert conn.status == 401
+
+        assert %{
+                 "error" => "invalid_token",
+                 "error_description" => "missing or malformed Authorization header"
+               } = JSON.decode!(conn.resp_body)
+
+        refute_received {:custom_verify, _, _, _}
+      end
+    end
+
+    test "Bearer and DPoP pass JWT and opaque token68 credentials to the verifier", %{config: config} do
+      {:ok, %{access_token: jwt}} = Token.mint(config, client_principal())
+      jwk = JOSE.JWK.generate_key({:ec, "P-256"})
+      owner = self()
+
+      for scheme <- ["Bearer", "DPoP"], token <- [jwt, "Az09-._~+/=="] do
+        {proof, jkt} = Factory.dpop_proof(jwk: jwk, htm: "GET", htu: @uri, ath: DPoP.compute_ath(token))
+
+        {headers, claims} =
+          case scheme do
+            "Bearer" -> {[], %{}}
+            "DPoP" -> {[{"dpop", proof}], %{"cnf" => %{"jkt" => jkt}}}
+          end
+
+        conn =
+          [{"authorization", scheme <> " " <> token} | headers]
+          |> request()
+          |> Authenticate.call(
+            Authenticate.init(
+              config: :remote_issuer,
+              origin: "https://api.example.com",
+              replay_check: fn _key, _ttl -> :ok end,
+              verify: fn _, credential, _ ->
+                send(owner, {:verified, credential})
+                {:ok, claims}
+              end
+            )
+          )
+
+        refute conn.halted
+        assert_received {:verified, ^token}
+      end
+    end
+
     test "an alternate verifier accepts a matching DPoP confirmation binding" do
       jwk = JOSE.JWK.generate_key({:ec, "P-256"})
       jkt = JOSE.JWK.thumbprint(jwk)

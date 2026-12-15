@@ -20,6 +20,12 @@ defaults in a minor release.
   `{:error, :invalid_status_list}` (draft-ietf-oauth-status-list-22 §5.1).
   Pass `require_iat: false` when inspecting a token that may omit the claim.
 
+- Previously, nonempty Bearer and DPoP header credentials outside the
+  token68 grammar could reach the verifier. Now malformed credentials
+  are refused before DPoP proof handling or token verification
+  (RFC 6750 §2.1, RFC 9110 §11.2, RFC 9449 §7.1, and
+  draft-ietf-oauth-v2-1-18 §1.4).
+
 - Previously, a credential offered on the strength of an issuer-signed
   `aka_vcts` entry was refused with `:vct_mismatch`. Now it is accepted when
   that entry matches `vct_values` (draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.2).
