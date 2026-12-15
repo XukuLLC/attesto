@@ -8,7 +8,16 @@ defaults in a minor release.
 
 ## Unreleased
 
+### Behavior change
+
+- Previously, a credential offered on the strength of an issuer-signed
+  `aka_vcts` entry was refused with `:vct_mismatch`. Now it is accepted when
+  that entry matches `vct_values` (draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.2).
+
 ### Changed
+
+- SD-JWT VC issuance and verification reject invalid `aka_vcts` with
+  `{:error, :invalid_aka_vcts}` (draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.2).
 
 - Requires optional `mint >= 1.12.1 and < 2.0.0` (was `>= 1.12.0`). Mint 1.12.0
   raised a `MatchError` on every HTTPS connection that used the default trust

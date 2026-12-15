@@ -125,7 +125,7 @@ defmodule Attesto.SdJwtVc do
 
   Returns the SD-JWT VC Issuance string (no Key Binding JWT).
   """
-  @spec issue(keyword(), keyword()) :: String.t()
+  @spec issue(keyword(), keyword()) :: String.t() | {:error, :invalid_aka_vcts}
   def issue(required, opts \\ []) when is_list(required) and is_list(opts) do
     opts = Keyword.merge(required, opts)
     iss = Keyword.fetch!(opts, :iss)
@@ -161,17 +161,19 @@ defmodule Attesto.SdJwtVc do
     # the subject claims may be selectively disclosed.
     claims = Map.merge(subject_claims, registered)
 
-    signing_options =
-      [
-        disclosable: disclosable,
-        typ: issue_typ!(Keyword.get(opts, :typ)),
-        x5c: Keyword.get(opts, :x5c),
-        sd_alg: Keyword.get(opts, :sd_alg, "sha-256")
-      ]
-      |> put_signing_source(opts)
-      |> maybe_put_kid(opts)
+    with :ok <- validate_aka_vcts(claims) do
+      signing_options =
+        [
+          disclosable: disclosable,
+          typ: issue_typ!(Keyword.get(opts, :typ)),
+          x5c: Keyword.get(opts, :x5c),
+          sd_alg: Keyword.get(opts, :sd_alg, "sha-256")
+        ]
+        |> put_signing_source(opts)
+        |> maybe_put_kid(opts)
 
-    SdJwt.issue(claims, signing_options)
+      SdJwt.issue(claims, signing_options)
+    end
   end
 
   defp put_signing_source(options, opts) do
@@ -313,12 +315,24 @@ defmodule Attesto.SdJwtVc do
             Map.fetch(base.claims, claim) !== Map.fetch(signed_claims, claim)
           end)
 
-        if disclosed_registered?, do: {:error, :disclosed_registered_claim}, else: :ok
+        if disclosed_registered?, do: {:error, :disclosed_registered_claim}, else: validate_aka_vcts(signed_claims)
 
       _invalid ->
         {:error, :invalid_signature}
     end
   end
+
+  defp validate_aka_vcts(%{"aka_vcts" => aliases, "vct" => vct}) do
+    if is_list(aliases) and aliases != [] and
+         Enum.all?(aliases, &(is_binary(&1) and &1 != "" and &1 != vct)) do
+      :ok
+    else
+      {:error, :invalid_aka_vcts}
+    end
+  end
+
+  defp validate_aka_vcts(%{"aka_vcts" => _}), do: {:error, :invalid_aka_vcts}
+  defp validate_aka_vcts(_claims), do: :ok
 
   defp credential_issuer(base, opts) do
     case Keyword.get(opts, :issuer_identity, :claim) do

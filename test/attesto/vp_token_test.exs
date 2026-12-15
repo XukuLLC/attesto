@@ -35,7 +35,7 @@ defmodule Attesto.VpTokenTest do
 
     vc =
       SdJwtVc.issue([iss: "https://issuer.example", vct: "identity", pem: issuer_pem],
-        claims: %{"given_name" => "Alice", "family_name" => "Example"},
+        claims: Map.merge(%{"given_name" => "Alice", "family_name" => "Example"}, opts[:extra_claims] || %{}),
         cnf: %{"jwk" => holder_jwk},
         iat: now
       )
@@ -791,6 +791,11 @@ defmodule Attesto.VpTokenTest do
     test "accepts a credential whose vct is in the query's vct_values" do
       ctx = valid_context()
       assert {:ok, %{"id" => _}} = verify_with_constraints(ctx, %{"id" => %{vct_values: ["identity"]}})
+    end
+
+    test "accepts an issuer-signed alias in the query's vct_values" do
+      ctx = valid_context(extra_claims: %{"aka_vcts" => ["alias", "alias"]})
+      assert {:ok, %{"id" => _}} = verify_with_constraints(ctx, %{"id" => %{vct_values: ["alias"]}})
     end
 
     test "rejects a validly-signed credential of the wrong type (vct not in vct_values)" do
