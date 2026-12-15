@@ -197,6 +197,29 @@ defmodule Attesto.Federation.EntityStatementTest do
              extension_config
   end
 
+  test "verifies a self-issued statement with a heterogeneous embedded JWKS" do
+    pem = Factory.ec_pem()
+    jwt = EntityStatement.build(pem, %{"iss" => @entity, "sub" => @entity, "jwks" => jwks(pem)}, now: @now)
+    {:ok, claims} = JWS.peek_json(jwt, :payload)
+
+    unusable = [
+      %{"kty" => "unknown"},
+      %{"kty" => "AKP", "alg" => "SLH-DSA-SHA2-128s", "pub" => "AA"},
+      %{"kty" => "EC", "crv" => "P-256"}
+    ]
+
+    keys = unusable ++ claims["jwks"]["keys"]
+
+    jwt =
+      JWS.sign_compact(
+        pem,
+        %{"alg" => "ES256", "kid" => Key.kid(pem), "typ" => "entity-statement+jwt"},
+        put_in(claims, ["jwks", "keys"], keys)
+      )
+
+    assert {:ok, %{"jwks" => %{"keys" => ^keys}}} = EntityStatement.verify_self_signed(jwt, now: @now)
+  end
+
   test "rejects RSA verification keys below 2048 bits" do
     weak_signer = Factory.rsa_pem(1024)
     subject_pem = Factory.ec_pem()

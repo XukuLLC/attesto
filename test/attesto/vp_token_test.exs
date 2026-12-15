@@ -604,6 +604,22 @@ defmodule Attesto.VpTokenTest do
       assert result.device_namespaces == %{}
     end
 
+    test "mdoc verifies with the usable issuer member of a heterogeneous JWKS" do
+      ctx = mdoc_valid_context()
+
+      unusable = [
+        %{"kty" => "unknown"},
+        %{"kty" => "AKP", "alg" => "SLH-DSA-SHA2-128s", "pub" => "AA"},
+        %{"kty" => "EC", "crv" => "P-256"}
+      ]
+
+      opts = [nonce: ctx.nonce, audience: ctx.audience, response_uri: ctx.response_uri, now: ctx.now]
+      token = %{"mdl" => [ctx.device_response]}
+
+      assert {:ok, _} = VpToken.verify(token, [issuer_jwks: %{"keys" => unusable ++ [ctx.issuer_jwk]}] ++ opts)
+      assert {:error, {"mdl", _}} = VpToken.verify(token, [issuer_jwks: %{"keys" => unusable}] ++ opts)
+    end
+
     test "detects mso_mdoc by encoding when :formats is omitted" do
       mctx = mdoc_valid_context()
 

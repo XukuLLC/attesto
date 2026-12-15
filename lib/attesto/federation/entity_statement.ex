@@ -197,7 +197,7 @@ defmodule Attesto.Federation.EntityStatement do
   end
 
   defp validate_build_claims!(claims, context) do
-    with :ok <- validate_required_claims(claims),
+    with :ok <- validate_required_claims(claims, :strict),
          :ok <- validate_claim_placement(claims),
          :ok <- validate_optional_claims(claims),
          :ok <- validate_self_signing_key(claims, context) do
@@ -275,7 +275,7 @@ defmodule Attesto.Federation.EntityStatement do
   end
 
   defp validate_claims(claims, opts) do
-    with :ok <- validate_required_claims(claims),
+    with :ok <- validate_required_claims(claims, :skip_unusable),
          :ok <- validate_claim_placement(claims),
          :ok <- validate_optional_claims(claims),
          :ok <- validate_expected_entity(claims, opts) do
@@ -283,13 +283,13 @@ defmodule Attesto.Federation.EntityStatement do
     end
   end
 
-  defp validate_required_claims(claims) do
+  defp validate_required_claims(claims, key_policy) do
     with true <- entity_identifier?(Map.get(claims, "iss")),
          true <- entity_identifier?(Map.get(claims, "sub")),
          true <- NumericDate.valid?(Map.get(claims, "iat"), non_negative: true),
          true <- NumericDate.valid?(Map.get(claims, "exp"), non_negative: true),
          true <- Map.fetch!(claims, "exp") > Map.fetch!(claims, "iat"),
-         true <- valid_embedded_jwks?(Map.get(claims, "jwks")) do
+         true <- valid_embedded_jwks?(Map.get(claims, "jwks"), key_policy) do
       :ok
     else
       _other -> {:error, :invalid_entity_statement}
@@ -435,13 +435,23 @@ defmodule Attesto.Federation.EntityStatement do
     end
   end
 
-  defp valid_embedded_jwks?(%{"keys" => [_ | _] = keys}), do: valid_key_maps?(keys)
-  defp valid_embedded_jwks?(_jwks), do: false
+  defp valid_embedded_jwks?(%{"keys" => keys}, :strict) when is_list(keys), do: valid_key_maps?(keys)
+
+  defp valid_embedded_jwks?(%{"keys" => keys} = jwks, :skip_unusable) when is_list(keys) do
+    not Enum.any?(keys, &private_key_map?/1) and match?({:ok, _}, validate_trusted_keys(jwks))
+  end
+
+  defp valid_embedded_jwks?(_jwks, _policy), do: false
+
+  defp private_key_map?(key) when is_map(key),
+    do: key["kty"] == "oct" or Enum.any?(@private_jwk_members, &Map.has_key?(key, &1))
+
+  defp private_key_map?(_key), do: false
 
   defp valid_key_maps?(keys) do
     kids = Enum.map(keys, &key_kid/1)
 
-    Enum.all?(keys, &valid_public_key_map?/1) and
+    keys != [] and Enum.all?(keys, &valid_public_key_map?/1) and
       Enum.all?(kids, &(is_binary(&1) and &1 != "")) and
       length(kids) == length(Enum.uniq(kids))
   end

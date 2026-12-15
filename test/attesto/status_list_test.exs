@@ -277,6 +277,19 @@ defmodule Attesto.StatusListTest do
                )
     end
 
+    test "CWT status lists verify with the usable member of a heterogeneous JWKS", %{jwks: jwks} do
+      cwt = StatusList.issue_cwt(TestKeystore.signing_pem(), @uri, [0])
+
+      unusable = [
+        %{"kty" => "unknown"},
+        %{"kty" => "AKP", "alg" => "SLH-DSA-SHA2-128s", "pub" => "AA"},
+        %{"kty" => "EC", "crv" => "P-256"}
+      ]
+
+      assert {:ok, _} = StatusList.verify_cwt(cwt, %{"keys" => unusable ++ jwks["keys"]})
+      assert {:error, :invalid_signature} = StatusList.verify_cwt(cwt, %{"keys" => unusable})
+    end
+
     test "propagates a resolver error", %{jwks: jwks} do
       resolver = fn @uri -> {:error, :status_service_unavailable} end
 
