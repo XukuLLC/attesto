@@ -1,6 +1,6 @@
 defmodule Attesto.StatusList do
   @moduledoc """
-  IETF Token Status List (`draft-ietf-oauth-status-list-21`) construction and
+  IETF Token Status List (`draft-ietf-oauth-status-list-22`) construction and
   verification.
 
   Status values are packed into a compact bit array, compressed with zlib,

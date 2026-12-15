@@ -947,10 +947,17 @@ defmodule Attesto.MdocTest do
       cwt_valid = Attesto.StatusList.issue_cwt(issuer_pem, uri, [0, 1], now: ctx.now)
       cwt_id_list = Attesto.StatusList.issue_identifier_list_cwt(issuer_pem, uri, [<<0xDE, 0xAD>>], now: ctx.now)
 
-      {:ok, valid_sl_mdoc} =
-        Mdoc.issue(
-          issue_opts(issuer_pem, ctx.holder_public, ctx.now, status: %{"status_list" => %{"idx" => 0, "uri" => uri}})
-        )
+      {:ok, issued} =
+        Mdoc.issue(issue_opts(issuer_pem, ctx.holder_public, ctx.now, []))
+
+      issuer_signed = issued |> Base.url_decode64!(padding: false) |> decode!()
+      {:ok, payload} = Cose.verify1(CBOR.encode(issuer_signed["issuerAuth"]), issuer_public, [])
+      %CBOR.Tag{tag: 24, value: %CBOR.Tag{tag: :bytes, value: encoded_mso}} = decode!(payload)
+      reference = %{"status_list" => %{"idx" => 0, "uri" => uri, "extra" => true}}
+      mso = Map.put(decode!(encoded_mso), "status", reference)
+      payload = CBOR.encode(%CBOR.Tag{tag: 24, value: bytes(CBOR.encode(mso))})
+      issuer_auth = issuer_pem |> Cose.sign1(payload, []) |> decode!()
+      valid_sl_mdoc = issuer_signed |> Map.put("issuerAuth", issuer_auth) |> CBOR.encode()
 
       {:ok, revoked_sl_mdoc} =
         Mdoc.issue(

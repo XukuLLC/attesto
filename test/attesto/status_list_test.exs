@@ -261,6 +261,22 @@ defmodule Attesto.StatusListTest do
       assert {:ok, 1} = StatusList.resolve(reference, resolver, fn @uri -> {:ok, jwks} end)
     end
 
+    test "accepts additional members in JSON and CBOR status list references", %{jwks: jwks} do
+      now = 1_700_000_000
+      reference = %{"status_list" => %{"idx" => 0, "uri" => @uri, "extra" => true}}
+      jwt = StatusList.issue(TestKeystore, @uri, [0], now: now)
+      cwt = StatusList.issue_cwt(TestKeystore.signing_pem(), @uri, [0], now: now)
+
+      assert {:ok, 0} = StatusList.resolve(Jason.decode!(Jason.encode!(reference)), fn @uri -> {:ok, jwt} end, jwks)
+      {:ok, decoded, <<>>} = CBOR.decode(CBOR.encode(reference))
+
+      assert :ok =
+               StatusList.check_status(decoded, fn @uri, "application/statuslist+cwt" -> {:ok, cwt} end, jwks,
+                 now: now,
+                 format: :cwt
+               )
+    end
+
     test "propagates a resolver error", %{jwks: jwks} do
       resolver = fn @uri -> {:error, :status_service_unavailable} end
 
@@ -268,7 +284,7 @@ defmodule Attesto.StatusListTest do
                StatusList.resolve(StatusList.reference(@uri, 0), resolver, jwks)
     end
 
-    test "rejects an out-of-bounds index in StatusList.resolve/4 (draft-ietf-oauth-status-list-21 §8.3)",
+    test "rejects an out-of-bounds index in StatusList.resolve/4 (draft-ietf-oauth-status-list-22 §8.3)",
          %{jwks: jwks} do
       token = StatusList.issue(TestKeystore, @uri, [0, 2, 1, 3], bits: 2, now: 1_700_000_000)
       resolver = fn @uri -> {:ok, token} end
@@ -277,7 +293,7 @@ defmodule Attesto.StatusListTest do
                StatusList.resolve(StatusList.reference(@uri, 4), resolver, jwks)
     end
 
-    test "does not invoke status resolution once referenced-token validation fails (draft-ietf-oauth-status-list-21 §8.3)",
+    test "does not invoke status resolution once referenced-token validation fails (draft-ietf-oauth-status-list-22 §8.3)",
          %{jwks: jwks} do
       test_pid = self()
       now = 1_700_000_000

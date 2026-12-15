@@ -540,7 +540,7 @@ interoperability, and the encrypted-JOSE boundary.
 | OAuth Attestation-Based Client Authentication (`draft-ietf-oauth-attestation-based-client-auth`) | Wallet/Client Attestation JWT + proof-of-possession JWT verification | Supported (`Attesto.WalletAttestation`) |
 | ISO/IEC 18013-5 | Mobile documents (mdoc / `mso_mdoc`: IssuerSigned + MSO + device auth) | Supported (`Attesto.Mdoc`, optional `:cbor`) |
 | RFC 9052 / RFC 9053 (COSE) | COSE_Sign1 (ES256) + COSE_Key, as used by mdoc | Supported (`Attesto.Cose`, optional `:cbor`) |
-| Token Status List (`draft-ietf-oauth-status-list-21`) | `statuslist+jwt` revocation | Supported (`Attesto.StatusList`) |
+| Token Status List (`draft-ietf-oauth-status-list-22`) | `statuslist+jwt` revocation | Supported (`Attesto.StatusList`) |
 | OID4VC HAIP 1.0 (2025-12-24) | High Assurance Interoperability Profile (SD-JWT VC + mdoc, DCQL, encrypted responses) | Supported; [issuer/verifier certification](#certification) with `attesto_phoenix` |
 
 ## Plug integration (optional)
