@@ -277,17 +277,15 @@ defmodule Attesto.StatusListTest do
                )
     end
 
-    test "CWT status lists verify with the usable member of a heterogeneous JWKS", %{jwks: jwks} do
+    test "CWT status lists try the next key after an unsupported or malformed JWKS entry", %{jwks: jwks} do
       cwt = StatusList.issue_cwt(TestKeystore.signing_pem(), @uri, [0])
+      mixed = Factory.mixed_jwks(jwks)
+      %{"keys" => [bad_ec, unknown_type, unknown_akp | _]} = malformed = Factory.with_malformed_ec_key(mixed)
+      unusable = %{"keys" => [bad_ec, unknown_type, unknown_akp]}
 
-      unusable = [
-        %{"kty" => "unknown"},
-        %{"kty" => "AKP", "alg" => "SLH-DSA-SHA2-128s", "pub" => "AA"},
-        %{"kty" => "EC", "crv" => "P-256"}
-      ]
-
-      assert {:ok, _} = StatusList.verify_cwt(cwt, %{"keys" => unusable ++ jwks["keys"]})
-      assert {:error, :invalid_signature} = StatusList.verify_cwt(cwt, %{"keys" => unusable})
+      assert {:ok, _} = StatusList.verify_cwt(cwt, mixed)
+      assert {:ok, _} = StatusList.verify_cwt(cwt, malformed)
+      assert {:error, :invalid_signature} = StatusList.verify_cwt(cwt, unusable)
     end
 
     test "propagates a resolver error", %{jwks: jwks} do

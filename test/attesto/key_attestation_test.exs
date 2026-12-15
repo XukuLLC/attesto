@@ -3,7 +3,7 @@ defmodule Attesto.KeyAttestationTest do
   use ExUnit.Case, async: true
 
   alias Attesto.KeyAttestation
-  alias Attesto.Test.JWT
+  alias Attesto.Test.{Factory, JWT}
 
   @now 1_659_145_924
 
@@ -45,6 +45,16 @@ defmodule Attesto.KeyAttestationTest do
     assert result.attested_keys == [public_map(attested)]
     assert result.key_storage == ["iso_18045_moderate"]
     assert result.claims["iss"] == "https://key-storage.example"
+  end
+
+  test "ignores unsupported trusted keys and rejects a set containing a malformed key" do
+    signer = ec_key()
+    jwt = key_attestation(signer, [public_map(ec_key())])
+    jwks = Factory.mixed_jwks(trusted(signer))
+    malformed = Factory.with_malformed_ec_key(jwks)
+
+    assert {:ok, _} = KeyAttestation.verify(jwt, trusted_jwks: jwks, now: @now)
+    assert {:error, :invalid_signature} = KeyAttestation.verify(jwt, trusted_jwks: malformed, now: @now)
   end
 
   test "issuer pinning requires the claim instead of accepting an absent issuer" do

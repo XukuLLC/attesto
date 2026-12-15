@@ -15,6 +15,20 @@ defmodule Attesto.Test.Factory do
   @doc "A fresh EC signing key PEM (default P-256 -> ES256)."
   def ec_pem(curve \\ "P-256"), do: to_pem(JOSE.JWK.generate_key({:ec, curve}))
 
+  @doc "Add unsupported keys alongside a usable signer."
+  def mixed_jwks(%{"keys" => [signer | _] = keys} = jwks) do
+    kid = Map.take(signer, ["kid"])
+    unknown_type = Map.put(kid, "kty", "unknown")
+    unknown_akp = Map.merge(kid, %{"kty" => "AKP", "alg" => "SLH-DSA-SHA2-128s", "pub" => "AA"})
+    %{jwks | "keys" => [unknown_type, unknown_akp | keys]}
+  end
+
+  @doc "Prepend a P-256 JWK whose coordinates have the wrong byte length."
+  def with_malformed_ec_key(%{"keys" => keys} = jwks) do
+    malformed = %{"kty" => "EC", "crv" => "P-256", "kid" => "malformed", "x" => "AA", "y" => "AA"}
+    %{jwks | "keys" => [malformed | keys]}
+  end
+
   @doc "A fresh Ed25519 (OKP) signing key PEM -> EdDSA."
   def ed_pem, do: to_pem(JOSE.JWK.generate_key({:okp, :Ed25519}))
 

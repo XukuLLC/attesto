@@ -295,6 +295,23 @@ defmodule Attesto.JWS do
   end
 
   @doc """
+  Whether an entry can be ignored before validating a public signing JWK Set.
+
+  RFC 7517 §5 recommends ignoring unsupported keys. This uses the same purpose,
+  algorithm, and key type checks as `verification_candidates/2` and checks the
+  entry's known public members before discarding it. Callers must validate the
+  remaining entries and apply their own key-set requirements.
+  """
+  @spec unusable_public_jwk?(term()) :: boolean()
+  def unusable_public_jwk?(jwk_map) when is_map(jwk_map) do
+    public_jwk_map?(jwk_map) and Map.get(jwk_map, "kty") != "oct" and other_purpose_key?(jwk_map) and
+      valid_jwk_metadata?(jwk_map) and SigningAlg.rsa_params_ok?(jwk_map) and
+      Key.validate_public_point(jwk_map) == :ok and valid_public_members?(jwk_map)
+  end
+
+  def unusable_public_jwk?(_jwk_map), do: false
+
+  @doc """
   Build trusted verification candidates from `keys` and verify `jwt` strictly.
 
   The protected header supplies the `kid` used for candidate selection and the
@@ -303,9 +320,6 @@ defmodule Attesto.JWS do
   `verification_candidates/2` and `verify_strict/3` may be passed together,
   including the protocol-specific `:malformed_key`, `:malformed_result`,
   `:terminal_error`, and `:malformed_error` policies.
-
-  By default, a JWK Set object skips unusable entries. Single keys and lists
-  default to rejecting the set. An explicit malformed-key policy takes precedence.
 
   Set `:select_kid` to `false` when a protocol carries one already-validated
   verification key in another protected member and a separate `kid` must not
@@ -325,12 +339,6 @@ defmodule Attesto.JWS do
       case Map.get(header, "alg") do
         alg when is_binary(alg) -> Keyword.put(candidate_opts, :presented_alg, alg)
         _missing -> Keyword.delete(candidate_opts, :presented_alg)
-      end
-
-    candidate_opts =
-      case keys do
-        %{"keys" => entries} when is_list(entries) -> Keyword.put_new(candidate_opts, :malformed_key, :skip)
-        _other -> candidate_opts
       end
 
     candidates = verification_candidates(keys, candidate_opts)
@@ -630,7 +638,7 @@ defmodule Attesto.JWS do
       raise ArgumentError, "RSA verification key parameters are out of safe bounds"
     end
 
-    if other_purpose_key?(jwk_map) or unusable_akp_key?(jwk_map),
+    if public_jwk_map?(jwk_map) and (other_purpose_key?(jwk_map) or unusable_akp_key?(jwk_map)),
       do: :skip,
       else: signature_key_candidate!(jwk_map, opts)
   end
@@ -642,11 +650,7 @@ defmodule Attesto.JWS do
   # invalid usage metadata) is ignored like other unusable keys so it cannot
   # discard valid candidates in the same set. Private material and JWK Sets
   # disguised as an AKP key remain subject to the `:malformed_key` policy.
-  defp unusable_akp_key?(%{"kty" => "AKP"} = jwk_map) do
-    Key.single_jwk_map?(jwk_map) and not Key.private_members?(jwk_map) and
-      not valid_public_akp?(jwk_map)
-  end
-
+  defp unusable_akp_key?(%{"kty" => "AKP"} = jwk_map), do: not valid_public_akp?(jwk_map)
   defp unusable_akp_key?(_jwk_map), do: false
 
   defp valid_public_akp?(%{"alg" => alg} = jwk_map) when is_binary(alg) do
@@ -696,15 +700,10 @@ defmodule Attesto.JWS do
   defp unusable_for_alg?(:alg_mismatch, :fixed, %{"alg" => alg}) when is_binary(alg), do: true
   defp unusable_for_alg?(_reason, _alg_source, _jwk_map), do: false
 
-  # RFC 7517 §5: a JWK Set may hold keys for other purposes, such as encryption
-  # keys, and keys of a type the reader does not implement, and a reader
-  # ignores them. Such a key is passed over whatever the `:malformed_key`
-  # policy, so publishing one beside the signing keys does not reject the set.
-  # A key that is not a single public JWK, or whose `use`, `key_ops`, or `alg`
-  # member has the wrong JSON type, is still malformed.
+  defp public_jwk_map?(jwk_map), do: Key.single_jwk_map?(jwk_map) and not Key.private_members?(jwk_map)
+
   defp other_purpose_key?(jwk_map) do
-    Key.single_jwk_map?(jwk_map) and not Key.private_members?(jwk_map) and
-      (other_use?(jwk_map) or other_key_ops?(jwk_map) or other_alg?(jwk_map) or other_key_type?(jwk_map))
+    other_use?(jwk_map) or other_key_ops?(jwk_map) or other_alg?(jwk_map) or other_key_type?(jwk_map)
   end
 
   defp other_use?(%{"use" => use}) when is_binary(use), do: use != "sig"
@@ -725,8 +724,31 @@ defmodule Attesto.JWS do
   defp other_key_type?(%{"kty" => "OKP", "crv" => crv}) when is_binary(crv), do: crv not in @signature_okp_curves
   defp other_key_type?(%{"kty" => kty}) when kty in ["EC", "OKP"], do: false
   defp other_key_type?(%{"kty" => "AKP", "alg" => alg}) when is_binary(alg), do: not MLDSA.algorithm?(alg)
-  defp other_key_type?(%{"kty" => "AKP"}), do: false
+  defp other_key_type?(%{"kty" => "AKP"} = jwk_map), do: not Map.has_key?(jwk_map, "alg")
   defp other_key_type?(_jwk_map), do: true
+
+  defp valid_jwk_metadata?(jwk_map) do
+    ops = Map.get(jwk_map, "key_ops", [])
+
+    Enum.all?(["use", "alg", "kid"], &is_binary(Map.get(jwk_map, &1, ""))) and
+      is_list(ops) and Enum.all?(ops, &is_binary/1)
+  end
+
+  defp valid_public_members?(%{"kty" => "EC", "crv" => crv, "x" => x, "y" => y}) when is_binary(crv),
+    do: encoded_public_member?(x) and encoded_public_member?(y)
+
+  defp valid_public_members?(%{"kty" => "OKP", "crv" => crv, "x" => x}) when is_binary(crv),
+    do: encoded_public_member?(x)
+
+  defp valid_public_members?(%{"kty" => "AKP", "pub" => pub} = jwk_map) do
+    if MLDSA.algorithm?(Map.get(jwk_map, "alg")),
+      do: match?({:ok, _}, MLDSA.public_jwk(jwk_map)),
+      else: encoded_public_member?(pub)
+  end
+
+  defp valid_public_members?(%{"kty" => kty}), do: kty not in ["EC", "OKP", "AKP"]
+
+  defp encoded_public_member?(value), do: match?({:ok, <<_, _::binary>>}, decode64(value))
 
   defp validate_candidate!({kid, alg, %JOSE.JWK{} = jwk}) when is_binary(alg), do: {kid, alg, jwk}
   defp validate_candidate!({kid, alg, %{"kty" => "AKP"} = jwk}) when is_binary(alg), do: {kid, alg, jwk}

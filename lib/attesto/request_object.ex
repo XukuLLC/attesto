@@ -200,6 +200,7 @@ defmodule Attesto.RequestObject do
     verify_opts = [
       accepted_algs: accepted_algs,
       fapi?: enforce_fapi_policy,
+      malformed_key: :reject_set,
       terminal_error: :invalid_signature,
       malformed_result: :halt,
       malformed_error: :invalid_request_object

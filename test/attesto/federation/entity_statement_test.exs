@@ -197,27 +197,66 @@ defmodule Attesto.Federation.EntityStatementTest do
              extension_config
   end
 
-  test "verifies a self-issued statement with a heterogeneous embedded JWKS" do
+  test "ignores unsupported trusted keys and rejects a set containing a malformed key" do
     pem = Factory.ec_pem()
-    jwt = EntityStatement.build(pem, %{"iss" => @entity, "sub" => @entity, "jwks" => jwks(pem)}, now: @now)
+    jwt = EntityStatement.entity_configuration(pem, @entity, now: @now)
+    mixed = Factory.mixed_jwks(jwks(pem))
+    malformed = Factory.with_malformed_ec_key(mixed)
+
+    assert {:ok, _} = EntityStatement.verify(jwt, mixed, now: @now)
+    assert {:error, :invalid_signature} = EntityStatement.verify(jwt, malformed, now: @now)
+    assert {:ok, _} = EntityStatement.verify(jwt, mixed["keys"], now: @now)
+  end
+
+  test "verifies a self-issued statement with unsupported embedded keys and rejects a malformed key" do
+    pem = Factory.ec_pem()
+    jwt = EntityStatement.entity_configuration(pem, @entity, now: @now)
+    {:ok, header} = JWS.peek_json(jwt, :protected)
     {:ok, claims} = JWS.peek_json(jwt, :payload)
+    mixed = Factory.mixed_jwks(claims["jwks"])
+    jwt = JWS.sign_compact(pem, header, %{claims | "jwks" => mixed})
 
-    unusable = [
-      %{"kty" => "unknown"},
-      %{"kty" => "AKP", "alg" => "SLH-DSA-SHA2-128s", "pub" => "AA"},
-      %{"kty" => "EC", "crv" => "P-256"}
-    ]
+    assert {:ok, %{"jwks" => ^mixed}} = EntityStatement.verify_self_signed(jwt, now: @now)
 
-    keys = unusable ++ claims["jwks"]["keys"]
+    malformed = Factory.with_malformed_ec_key(mixed)
+    jwt = JWS.sign_compact(pem, header, %{claims | "jwks" => malformed})
 
-    jwt =
-      JWS.sign_compact(
-        pem,
-        %{"alg" => "ES256", "kid" => Key.kid(pem), "typ" => "entity-statement+jwt"},
-        put_in(claims, ["jwks", "keys"], keys)
-      )
+    assert {:error, :invalid_signature} = EntityStatement.verify_self_signed(jwt, now: @now)
+  end
 
-    assert {:ok, %{"jwks" => %{"keys" => ^keys}}} = EntityStatement.verify_self_signed(jwt, now: @now)
+  test "rejects a signed subject key set containing malformed or private keys" do
+    issuer = Factory.ec_pem()
+    subject = Factory.ec_pem()
+    trusted = jwks(issuer)
+    jwt = EntityStatement.build(issuer, %{"iss" => @superior, "sub" => @entity, "jwks" => jwks(subject)}, now: @now)
+    {:ok, header} = JWS.peek_json(jwt, :protected)
+    {:ok, claims} = JWS.peek_json(jwt, :payload)
+    %{"keys" => [unknown_type, unknown_akp, signer] = keys} = mixed = Factory.mixed_jwks(claims["jwks"])
+    jwt = JWS.sign_compact(issuer, header, %{claims | "jwks" => mixed})
+
+    assert {:ok, %{"jwks" => ^mixed}} = EntityStatement.verify(jwt, trusted, now: @now)
+
+    %{"keys" => [malformed_ec | _]} = Factory.with_malformed_ec_key(mixed)
+
+    for malformed <- [
+          malformed_ec,
+          Map.put(malformed_ec, "use", "enc"),
+          Map.put(unknown_type, "key_ops", false),
+          Map.put(unknown_akp, "alg", nil),
+          Map.delete(unknown_akp, "pub"),
+          Map.put(unknown_akp, "alg", "ML-DSA-44"),
+          Map.put(unknown_akp, "priv", "AA"),
+          Map.put(unknown_type, "keys", [signer]),
+          Map.put(signer, "d", "AA"),
+          nil,
+          signer
+        ] do
+      invalid = %{mixed | "keys" => [malformed | keys]}
+      jwt = JWS.sign_compact(issuer, header, %{claims | "jwks" => invalid})
+
+      assert {:error, :invalid_entity_statement} = EntityStatement.verify(jwt, trusted, now: @now),
+             "expected #{inspect(malformed)} to reject the embedded set"
+    end
   end
 
   test "rejects RSA verification keys below 2048 bits" do

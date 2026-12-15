@@ -24,7 +24,6 @@ defmodule Attesto.Federation.EntityStatement do
   @typ "entity-statement+jwt"
   @default_lifetime_seconds 3600
   @max_entity_statement_bytes 256 * 1_024
-  @private_jwk_members ~w(d p q dp dq qi oth k)
   @minimum_rsa_bits 2048
 
   @type signing_key :: module() | String.t()
@@ -267,6 +266,7 @@ defmodule Attesto.Federation.EntityStatement do
   def verify_signed_jwt(jwt, header, jwks, opts, malformed_error) do
     JWS.verify_trusted(jwt, header, jwks,
       accepted_algs: Keyword.get(opts, :accepted_algs, SigningAlg.allowed()),
+      malformed_key: :reject_set,
       terminal_error: :invalid_signature,
       malformed_result: :halt,
       malformed_error: malformed_error,
@@ -424,29 +424,18 @@ defmodule Attesto.Federation.EntityStatement do
     end
   end
 
-  defp validate_trusted_keys(%{"keys" => keys}) when is_list(keys) do
-    keys |> Enum.filter(&valid_public_key_map?/1) |> validate_trusted_keys()
-  end
-
   defp validate_trusted_keys(jwks) do
-    case normalize_keys(jwks) do
-      [_ | _] = keys -> if valid_key_maps?(keys), do: {:ok, keys}, else: {:error, :invalid_signature}
-      _other -> {:error, :invalid_signature}
-    end
+    keys = jwks |> normalize_keys() |> Enum.reject(&JWS.unusable_public_jwk?/1)
+    if valid_key_maps?(keys), do: {:ok, keys}, else: {:error, :invalid_signature}
   end
 
   defp valid_embedded_jwks?(%{"keys" => keys}, :strict) when is_list(keys), do: valid_key_maps?(keys)
 
-  defp valid_embedded_jwks?(%{"keys" => keys} = jwks, :skip_unusable) when is_list(keys) do
-    not Enum.any?(keys, &private_key_map?/1) and match?({:ok, _}, validate_trusted_keys(jwks))
+  defp valid_embedded_jwks?(%{"keys" => keys}, :skip_unusable) when is_list(keys) do
+    match?({:ok, _}, validate_trusted_keys(keys))
   end
 
   defp valid_embedded_jwks?(_jwks, _policy), do: false
-
-  defp private_key_map?(key) when is_map(key),
-    do: key["kty"] == "oct" or Enum.any?(@private_jwk_members, &Map.has_key?(key, &1))
-
-  defp private_key_map?(_key), do: false
 
   defp valid_key_maps?(keys) do
     kids = Enum.map(keys, &key_kid/1)
@@ -457,7 +446,7 @@ defmodule Attesto.Federation.EntityStatement do
   end
 
   defp valid_public_key_map?(key) when is_map(key) do
-    with false <- Enum.any?(@private_jwk_members, &Map.has_key?(key, &1)),
+    with false <- Key.private_members?(key),
          true <- SigningAlg.rsa_params_ok?(key),
          {:ok, alg} <- trusted_key_alg(key),
          {:ok, %JOSE.JWK{}} <-
@@ -494,6 +483,7 @@ defmodule Attesto.Federation.EntityStatement do
 
   defp infer_trusted_key_alg(_key), do: :error
 
+  defp normalize_keys(%{"kty" => _kty} = key), do: [key]
   defp normalize_keys(%{"keys" => keys}) when is_list(keys), do: keys
   defp normalize_keys(keys) when is_list(keys), do: keys
   defp normalize_keys(%{} = key), do: [key]

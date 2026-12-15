@@ -50,6 +50,17 @@ defmodule Attesto.Federation.TrustMarkTest do
     assert verified["trust_mark_type"] == @mark_type
   end
 
+  test "ignores unsupported trusted keys and rejects a set containing a malformed key" do
+    pem = Factory.ec_pem()
+    jwt = trust_mark(pem, claims())
+    jwks = Factory.mixed_jwks(jwks(pem))
+    malformed = Factory.with_malformed_ec_key(jwks)
+    opts = [now: @now, subject: @entity]
+
+    assert {:ok, _} = TrustMark.verify(jwt, jwks, opts)
+    assert {:error, :invalid_signature} = TrustMark.verify(jwt, malformed, opts)
+  end
+
   test "the expected issuer/subject/trust_mark_type options are enforced" do
     pem = Factory.ec_pem()
     jwt = trust_mark(pem, claims())

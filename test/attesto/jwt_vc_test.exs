@@ -3,7 +3,7 @@ defmodule Attesto.JwtVcTest do
   use ExUnit.Case, async: true
 
   alias Attesto.{JWS, JwtVc, Key}
-  alias Attesto.Test.JWT
+  alias Attesto.Test.{Factory, JWT}
 
   @issuer "https://issuer.example"
   @subject "did:example:holder"
@@ -74,6 +74,17 @@ defmodule Attesto.JwtVcTest do
   end
 
   describe "issue/2 and verify/3" do
+    test "ignores unsupported trusted keys and rejects a set containing a malformed key" do
+      {jwk, _pem, public} = keypair()
+      now = 1_700_000_000
+      jwt = signed(valid_claims(now), jwk)
+      jwks = Factory.mixed_jwks(trusted_jwks(jwk, public))
+      malformed = Factory.with_malformed_ec_key(jwks)
+
+      assert {:ok, _} = JwtVc.verify(jwt, jwks, now: now)
+      assert {:error, :invalid_signature} = JwtVc.verify(jwt, malformed, now: now)
+    end
+
     test "round-trips the exact W3C VC and registered JWT claims with a real P-256 PEM" do
       {jwk, pem, public} = keypair()
       now = 1_700_000_000

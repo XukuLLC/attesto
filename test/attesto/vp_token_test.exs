@@ -3,7 +3,7 @@ defmodule Attesto.VpTokenTest do
   use ExUnit.Case, async: true
 
   alias Attesto.{Cose, JWS, Mdoc, SdJwt, SdJwtVc, VpToken}
-  alias Attesto.Test.CoseFixture
+  alias Attesto.Test.{CoseFixture, Factory}
 
   @doc_type "org.iso.18013.5.1.mDL"
   @mdl_namespace "org.iso.18013.5.1"
@@ -604,20 +604,17 @@ defmodule Attesto.VpTokenTest do
       assert result.device_namespaces == %{}
     end
 
-    test "mdoc verifies with the usable issuer member of a heterogeneous JWKS" do
+    test "mdoc tries the next issuer key after an unsupported or malformed JWKS entry" do
       ctx = mdoc_valid_context()
-
-      unusable = [
-        %{"kty" => "unknown"},
-        %{"kty" => "AKP", "alg" => "SLH-DSA-SHA2-128s", "pub" => "AA"},
-        %{"kty" => "EC", "crv" => "P-256"}
-      ]
-
+      mixed = Factory.mixed_jwks(%{"keys" => [ctx.issuer_jwk]})
+      %{"keys" => [bad_ec, unknown_type, unknown_akp, _issuer]} = malformed = Factory.with_malformed_ec_key(mixed)
+      unusable = %{"keys" => [bad_ec, unknown_type, unknown_akp]}
       opts = [nonce: ctx.nonce, audience: ctx.audience, response_uri: ctx.response_uri, now: ctx.now]
       token = %{"mdl" => [ctx.device_response]}
 
-      assert {:ok, _} = VpToken.verify(token, [issuer_jwks: %{"keys" => unusable ++ [ctx.issuer_jwk]}] ++ opts)
-      assert {:error, {"mdl", _}} = VpToken.verify(token, [issuer_jwks: %{"keys" => unusable}] ++ opts)
+      assert {:ok, _} = VpToken.verify(token, [issuer_jwks: mixed] ++ opts)
+      assert {:ok, _} = VpToken.verify(token, [issuer_jwks: malformed] ++ opts)
+      assert {:error, {"mdl", _}} = VpToken.verify(token, [issuer_jwks: unusable] ++ opts)
     end
 
     test "detects mso_mdoc by encoding when :formats is omitted" do

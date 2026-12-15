@@ -164,6 +164,7 @@ defmodule Attesto.IdentityAssertion do
 
     JWS.verify_trusted(jwt, header, trusted_jwks,
       accepted_algs: accepted_algs,
+      malformed_key: :reject_set,
       terminal_error: :invalid_signature,
       malformed_result: :continue,
       malformed_error: :invalid_signature

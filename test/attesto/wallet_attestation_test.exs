@@ -2,7 +2,7 @@ defmodule Attesto.WalletAttestationTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
-  alias Attesto.Test.JWT
+  alias Attesto.Test.{Factory, JWT}
   alias Attesto.WalletAttestation
 
   @client_id "https://wallet.example.org"
@@ -76,6 +76,20 @@ defmodule Attesto.WalletAttestationTest do
     assert result.pop_claims["aud"] == @audience
     assert is_binary(result.replay_key)
     assert is_integer(result.replay_ttl)
+  end
+
+  test "ignores unsupported trusted keys and rejects a set containing a malformed key" do
+    provider = ec_key()
+    instance = ec_key()
+    att = attestation(provider, public_map(instance))
+    pop_jwt = pop(instance)
+    jwks = Factory.mixed_jwks(trusted(provider))
+    malformed = Factory.with_malformed_ec_key(jwks)
+
+    assert {:ok, _} = WalletAttestation.verify(att, pop_jwt, verify_opts(trusted_wallet_provider_jwks: jwks))
+
+    assert {:error, :invalid_signature} =
+             WalletAttestation.verify(att, pop_jwt, verify_opts(trusted_wallet_provider_jwks: malformed))
   end
 
   test "malformed security policy options raise before JWT parsing" do

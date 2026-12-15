@@ -14,10 +14,6 @@ defaults in a minor release.
   `aka_vcts` entry was refused with `:vct_mismatch`. Now it is accepted when
   that entry matches `vct_values` (draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.2).
 
-- Previously, several verifiers rejected an entire JWK Set containing an
-  unusable entry. Now they skip unusable entries in JWK Set objects and can
-  verify with a usable member (RFC 7517 §5).
-
 ### Changed
 
 - SD-JWT VC verification refuses a malformed `aka_vcts` (not a non-empty list
@@ -32,6 +28,12 @@ defaults in a minor release.
   certificates out of the trust anchors.
   `Attesto.PinnedHTTP` requests whose `:transport_opts` name no trust store
   use that default.
+
+### Fixed
+
+- Federation Entity Statement verification ignores well-formed public JWKs
+  intended for another purpose or using an unsupported key type, curve, or
+  algorithm in trusted issuer and embedded subject key sets (RFC 7517 §5).
 
 ## [2.39.1] - 2026-12-14
 

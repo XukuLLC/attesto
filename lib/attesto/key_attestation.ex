@@ -209,6 +209,7 @@ defmodule Attesto.KeyAttestation do
     JWS.verify_trusted(attestation, header, trusted,
       accepted_algs: accepted_algs,
       fapi?: enforce_fapi_policy,
+      malformed_key: :reject_set,
       terminal_error: :invalid_signature,
       malformed_result: :halt,
       malformed_error: :invalid_attestation
