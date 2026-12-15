@@ -31,42 +31,48 @@ defmodule Attesto.MLDSATest do
   end
 
   test "default ML-DSA signatures are hedged and use the empty context" do
-    dir = Path.join(System.tmp_dir!(), "attesto-mldsa-test-" <> Base.url_encode64(:crypto.strong_rand_bytes(16)))
-    File.mkdir!(dir)
-    on_exit(fn -> File.rm_rf!(dir) end)
+    MldsaFixtures.assert_runtime_capability!()
+    openssl = MldsaFixtures.openssl_mldsa_executable()
 
-    private = Path.join(dir, "private.pem")
-    public = Path.join(dir, "public.pem")
-    message = Path.join(dir, "message")
-    signature = Path.join(dir, "signature")
-    input = "Attesto ML-DSA default signing"
+    # Needs ML-DSA in both OTP and the OpenSSL CLI; older lanes skip the body.
+    if MLDSA.supported?("ML-DSA-44") and is_binary(openssl) do
+      dir = Path.join(System.tmp_dir!(), "attesto-mldsa-test-" <> Base.url_encode64(:crypto.strong_rand_bytes(16)))
+      File.mkdir!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
 
-    assert {_, 0} = System.cmd("openssl", ["genpkey", "-algorithm", "ML-DSA-44", "-out", private])
-    assert {_, 0} = System.cmd("openssl", ["pkey", "-in", private, "-pubout", "-out", public])
-    assert {:ok, key} = MLDSA.import_pem(File.read!(private), File.read!(public))
-    assert {:ok, first} = MLDSA.sign(input, key)
-    assert {:ok, second} = MLDSA.sign(input, key)
-    refute first == second
+      private = Path.join(dir, "private.pem")
+      public = Path.join(dir, "public.pem")
+      message = Path.join(dir, "message")
+      signature = Path.join(dir, "signature")
+      input = "Attesto ML-DSA default signing"
 
-    File.write!(message, input)
-    File.write!(signature, first)
+      assert {_, 0} = System.cmd(openssl, ["genpkey", "-algorithm", "ML-DSA-44", "-out", private])
+      assert {_, 0} = System.cmd(openssl, ["pkey", "-in", private, "-pubout", "-out", public])
+      assert {:ok, key} = MLDSA.import_pem(File.read!(private), File.read!(public))
+      assert {:ok, first} = MLDSA.sign(input, key)
+      assert {:ok, second} = MLDSA.sign(input, key)
+      refute first == second
 
-    args = [
-      "pkeyutl",
-      "-verify",
-      "-pubin",
-      "-inkey",
-      public,
-      "-rawin",
-      "-in",
-      message,
-      "-sigfile",
-      signature,
-      "-pkeyopt"
-    ]
+      File.write!(message, input)
+      File.write!(signature, first)
 
-    assert {_, 0} = System.cmd("openssl", args ++ ["context-string:"], stderr_to_stdout: true)
-    assert {_, 1} = System.cmd("openssl", args ++ ["context-string:nonempty"], stderr_to_stdout: true)
+      args = [
+        "pkeyutl",
+        "-verify",
+        "-pubin",
+        "-inkey",
+        public,
+        "-rawin",
+        "-in",
+        message,
+        "-sigfile",
+        signature,
+        "-pkeyopt"
+      ]
+
+      assert {_, 0} = System.cmd(openssl, args ++ ["context-string:"], stderr_to_stdout: true)
+      assert {_, 1} = System.cmd(openssl, args ++ ["context-string:nonempty"], stderr_to_stdout: true)
+    end
   end
 
   test "RFC 9964 AKP thumbprint uses alg, kty, and pub" do
