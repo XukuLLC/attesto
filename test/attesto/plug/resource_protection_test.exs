@@ -8,6 +8,30 @@ defmodule Attesto.Plug.ResourceProtectionTest do
   alias Attesto.Plug.ResourceMetadata
   alias Attesto.Plug.ResourceScopes
 
+  for scope <- ["a b", " a  b "] do
+    test "accepts a verified claim with ASCII spaces: #{inspect(scope)}" do
+      {conn, protection} = authenticate_with_scope(unquote(scope))
+
+      assert conn.assigns.attesto_scopes == ["a", "b"]
+      refute ProtectResource.authorize(conn, protection, ["a"]).halted
+    end
+  end
+
+  for scope <- ["a\tb", "a\nb", "a\rb", "a b\"c", "a b\\c", "a café"] do
+    test "authenticates without granting scopes from a malformed claim: #{inspect(scope)}" do
+      {conn, protection} = authenticate_with_scope(unquote(scope))
+
+      refute conn.halted
+      refute ProtectResource.authorize(conn, protection, []).halted
+
+      response = ProtectResource.authorize(conn, protection, ["a"])
+      assert response.halted
+      assert response.status == 403
+      assert JSON.decode!(response.resp_body)["error"] == "insufficient_scope"
+      assert conn.assigns.attesto_scopes == []
+    end
+  end
+
   test "scope hierarchies and offline_access are generic resource policies" do
     opts = ResourceScopes.init(scopes: ["offline_access", "read"], scope_hierarchy: %{"all" => ["read"]})
     conn = conn(:get, "/") |> assign(:attesto_scopes, ["offline_access", "all"])
@@ -83,5 +107,19 @@ defmodule Attesto.Plug.ResourceProtectionTest do
     assert_raise ArgumentError, ~r/ambiguous/, fn -> Attesto.ResourceRoutes.mount(:auto, state) end
     assert {false, state} = Attesto.ResourceRoutes.mount(false)
     assert {false, _} = Attesto.ResourceRoutes.mount(false, state)
+  end
+
+  defp authenticate_with_scope(scope) do
+    audience = "https://api.example/a"
+
+    protection =
+      ProtectResource.prepare(
+        config: :issuer,
+        resource_audience: audience,
+        verify: fn _, _, _ -> {:ok, %{"sub" => "s", "aud" => audience, "scope" => scope}} end
+      )
+
+    conn = conn(:get, audience) |> put_req_header("authorization", "Bearer opaque")
+    {ProtectResource.authenticate(conn, protection), protection}
   end
 end

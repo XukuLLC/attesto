@@ -15,6 +15,10 @@ defaults in a minor release.
 
 ### Behavior change
 
+- Previously, the resource-server plugs split verified scope claims on any
+  whitespace. Now they split on ASCII spaces only, and a claim containing
+  any invalid scope token grants no scopes (RFC 6749 §3.3).
+
 - Previously, JWT Status List verification and resolution accepted signed
   tokens without `iat` by default. Now they refuse those tokens with
   `{:error, :invalid_status_list}` (draft-ietf-oauth-status-list-22 §5.1).
@@ -50,6 +54,11 @@ defaults in a minor release.
 - Federation Entity Statement verification ignores well-formed public JWKs
   intended for another purpose or using an unsupported key type, curve, or
   algorithm in trusted issuer and embedded subject key sets (RFC 7517 §5).
+
+### Deprecated
+
+- The `:ascii_whitespace` mode of `Attesto.Scope.parse/2` is deprecated
+  and will be removed in 3.0.
 
 ## [2.39.1] - 2026-12-14
 

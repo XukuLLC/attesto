@@ -4,8 +4,8 @@ if Code.ensure_loaded?(Plug.Conn) do
     Authorize a request against the scopes on the verified token.
 
     Runs after `Attesto.Plug.Authenticate` (which assigns the verified
-    claims): it reads the `scope` claim, splits it, and checks that the
-    granted set covers every required scope via `Attesto.Scope`. On
+    claims): it reads the `scope` claim via `Attesto.ResourceContext.scopes/1`
+    and checks that the granted set covers every required scope via `Attesto.Scope`. On
     success the conn passes through; otherwise it answers 403
     `insufficient_scope` (RFC 6750 §3.1).
 
@@ -46,6 +46,7 @@ if Code.ensure_loaded?(Plug.Conn) do
 
     alias Attesto.DPoP
     alias Attesto.Plug.OAuthError
+    alias Attesto.ResourceContext
     alias Attesto.Scope
 
     @default_claims_key :attesto_claims
@@ -97,8 +98,8 @@ if Code.ensure_loaded?(Plug.Conn) do
           transport: transport
         }) do
       case conn.assigns[claims_key] do
-        %{"scope" => scope} = claims when is_binary(scope) ->
-          granted = Scope.parse(scope, whitespace: :ascii_whitespace)
+        %{} = claims ->
+          granted = ResourceContext.scopes(claims)
 
           if Scope.grants_all?(catalog, granted, required),
             do: conn,
@@ -109,15 +110,6 @@ if Code.ensure_loaded?(Plug.Conn) do
                 scheme_of(claims),
                 error_opts(resource_metadata, transport)
               )
-
-        %{} = claims ->
-          # Authenticated but no scope claim: cannot satisfy any requirement.
-          OAuthError.insufficient_scope(
-            conn,
-            required,
-            scheme_of(claims),
-            error_opts(resource_metadata, transport)
-          )
 
         _ ->
           transport = put_default_dpop_algs(conn, transport)

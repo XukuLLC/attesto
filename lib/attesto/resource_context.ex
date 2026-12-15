@@ -8,9 +8,19 @@ defmodule Attesto.ResourceContext do
 
   alias Attesto.Scope
 
-  @doc "Read a verified scope claim or an already parsed scope list."
+  @doc """
+  Read a verified scope claim or an already parsed scope list.
+
+  A binary claim is split on ASCII spaces only, ignoring leading, trailing,
+  and repeated spaces. RFC 6749 §3.3 uses that delimiter and restricts the
+  bytes allowed in a scope token. If any token is invalid, the entire claim
+  grants no scopes.
+  """
   @spec scopes(term()) :: [String.t()]
-  def scopes(%{"scope" => scope}) when is_binary(scope), do: Scope.parse(scope, whitespace: :ascii_whitespace)
+  def scopes(%{"scope" => scope}) when is_binary(scope) do
+    tokens = Scope.parse(scope)
+    if Scope.valid_list?(tokens), do: tokens, else: []
+  end
 
   def scopes(scopes) when is_list(scopes), do: scopes
   def scopes(_value), do: []
