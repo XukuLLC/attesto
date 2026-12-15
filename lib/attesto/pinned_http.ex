@@ -545,7 +545,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
 else
   defmodule Attesto.PinnedHTTP do
     @moduledoc false
-    @dep_error ~s(Attesto.PinnedHTTP requires the optional :mint dependency. Add {:mint, ">= 1.12.0 and < 2.0.0"} to your deps.)
+    @dep_error ~s(Attesto.PinnedHTTP requires the optional :mint dependency. Add {:mint, ">= 1.12.1 and < 2.0.0"} to your deps.)
 
     @doc false
     def request(_target, _opts \\ []), do: raise(RuntimeError, @dep_error)

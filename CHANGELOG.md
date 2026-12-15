@@ -6,6 +6,18 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## Unreleased
+
+### Changed
+
+- Requires optional `mint >= 1.12.1 and < 2.0.0` (was `>= 1.12.0`). Mint 1.12.0
+  raised a `MatchError` on every HTTPS connection that used the default trust
+  store when the operating system's store held a certificate OTP cannot decode
+  as a plain certificate, as the macOS System keychain can; 1.12.1 leaves such
+  certificates out of the trust anchors.
+  `Attesto.PinnedHTTP` requests whose `:transport_opts` name no trust store
+  use that default.
+
 ## [2.39.1] - 2026-12-14
 
 ### Security
