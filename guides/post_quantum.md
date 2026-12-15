@@ -60,6 +60,11 @@ or protocol interoperability.
 
 ## Generate an RFC 9964 key
 
+On OTP 29.2 with OpenSSL 4.1.1, `Attesto.MLDSA.sign/2` uses the empty
+context and hedged signing (FIPS 204 §5.2). Signing the same message twice
+with the same key produces distinct signatures. OpenSSL's CLI verifies
+the signature with an explicit empty context.
+
 OTP's native ML-DSA generator currently returns an expanded private key. RFC
 9964 instead encodes the 32-byte FIPS 204 seed, so an expanded key must not be
 relabeled as an AKP `priv` value. Generate standard PKCS#8/SPKI keys with

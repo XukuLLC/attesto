@@ -30,6 +30,45 @@ defmodule Attesto.MLDSATest do
     end
   end
 
+  test "default ML-DSA signatures are hedged and use the empty context" do
+    dir = Path.join(System.tmp_dir!(), "attesto-mldsa-test-" <> Base.url_encode64(:crypto.strong_rand_bytes(16)))
+    File.mkdir!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    private = Path.join(dir, "private.pem")
+    public = Path.join(dir, "public.pem")
+    message = Path.join(dir, "message")
+    signature = Path.join(dir, "signature")
+    input = "Attesto ML-DSA default signing"
+
+    assert {_, 0} = System.cmd("openssl", ["genpkey", "-algorithm", "ML-DSA-44", "-out", private])
+    assert {_, 0} = System.cmd("openssl", ["pkey", "-in", private, "-pubout", "-out", public])
+    assert {:ok, key} = MLDSA.import_pem(File.read!(private), File.read!(public))
+    assert {:ok, first} = MLDSA.sign(input, key)
+    assert {:ok, second} = MLDSA.sign(input, key)
+    refute first == second
+
+    File.write!(message, input)
+    File.write!(signature, first)
+
+    args = [
+      "pkeyutl",
+      "-verify",
+      "-pubin",
+      "-inkey",
+      public,
+      "-rawin",
+      "-in",
+      message,
+      "-sigfile",
+      signature,
+      "-pkeyopt"
+    ]
+
+    assert {_, 0} = System.cmd("openssl", args ++ ["context-string:"], stderr_to_stdout: true)
+    assert {_, 1} = System.cmd("openssl", args ++ ["context-string:nonempty"], stderr_to_stdout: true)
+  end
+
   test "RFC 9964 AKP thumbprint uses alg, kty, and pub" do
     private = Map.merge(rfc_private_jwk(), %{"kid" => "ignored", "use" => "sig"})
     public = Key.public_map(private)

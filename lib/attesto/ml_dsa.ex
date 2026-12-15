@@ -11,6 +11,8 @@ defmodule Attesto.MLDSA do
   remains available on earlier supported OTP releases, while signing and key
   generation/import fail with `{:error, :unsupported}` and `verify/3` returns
   `false`.
+  On OTP 29.2 linked with OpenSSL 4.1.1, signing with no options uses
+  the empty context and randomized (hedged) signing (FIPS 204 §5.2).
   """
 
   @algorithms %{
