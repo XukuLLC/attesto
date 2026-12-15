@@ -218,8 +218,9 @@ defmodule Attesto.SdJwtVcTest do
       {pem, jwk} = keypair()
 
       for aliases <- [nil, [], "other", [1], [""], ["other", "type"]] do
-        assert {:error, :invalid_aka_vcts} =
-                 SdJwtVc.issue([iss: "iss", vct: "type", pem: pem], claims: %{"aka_vcts" => aliases})
+        assert_raise ArgumentError, ~r/aka_vcts must be a non-empty list/, fn ->
+          SdJwtVc.issue([iss: "iss", vct: "type", pem: pem], claims: %{"aka_vcts" => aliases})
+        end
 
         token =
           SdJwt.issue(%{"iss" => "iss", "vct" => "type", "aka_vcts" => aliases}, pem: pem, typ: "dc+sd-jwt")

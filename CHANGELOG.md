@@ -20,8 +20,10 @@ defaults in a minor release.
 
 ### Changed
 
-- SD-JWT VC issuance and verification reject invalid `aka_vcts` with
-  `{:error, :invalid_aka_vcts}` (draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.2).
+- SD-JWT VC verification refuses a malformed `aka_vcts` (not a non-empty list
+  of non-empty strings, or containing the `vct` value) with
+  `{:error, :invalid_aka_vcts}`, and `Attesto.SdJwtVc.issue/2` raises
+  `ArgumentError` for one (draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.2).
 
 - Requires optional `mint >= 1.12.1 and < 2.0.0` (was `>= 1.12.0`). Mint 1.12.0
   raised a `MatchError` on every HTTPS connection that used the default trust

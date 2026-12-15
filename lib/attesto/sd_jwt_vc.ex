@@ -125,7 +125,7 @@ defmodule Attesto.SdJwtVc do
 
   Returns the SD-JWT VC Issuance string (no Key Binding JWT).
   """
-  @spec issue(keyword(), keyword()) :: String.t() | {:error, :invalid_aka_vcts}
+  @spec issue(keyword(), keyword()) :: String.t()
   def issue(required, opts \\ []) when is_list(required) and is_list(opts) do
     opts = Keyword.merge(required, opts)
     iss = Keyword.fetch!(opts, :iss)
@@ -161,18 +161,32 @@ defmodule Attesto.SdJwtVc do
     # the subject claims may be selectively disclosed.
     claims = Map.merge(subject_claims, registered)
 
-    with :ok <- validate_aka_vcts(claims) do
-      signing_options =
-        [
-          disclosable: disclosable,
-          typ: issue_typ!(Keyword.get(opts, :typ)),
-          x5c: Keyword.get(opts, :x5c),
-          sd_alg: Keyword.get(opts, :sd_alg, "sha-256")
-        ]
-        |> put_signing_source(opts)
-        |> maybe_put_kid(opts)
+    validate_aka_vcts!(claims)
 
-      SdJwt.issue(claims, signing_options)
+    signing_options =
+      [
+        disclosable: disclosable,
+        typ: issue_typ!(Keyword.get(opts, :typ)),
+        x5c: Keyword.get(opts, :x5c),
+        sd_alg: Keyword.get(opts, :sd_alg, "sha-256")
+      ]
+      |> put_signing_source(opts)
+      |> maybe_put_kid(opts)
+
+    SdJwt.issue(claims, signing_options)
+  end
+
+  # An issuer that puts a malformed `aka_vcts` in a credential has a
+  # configuration error, like a bad `:typ` or `:status`; raise as those do.
+  defp validate_aka_vcts!(claims) do
+    case validate_aka_vcts(claims) do
+      :ok ->
+        :ok
+
+      {:error, :invalid_aka_vcts} ->
+        raise ArgumentError,
+              "Attesto.SdJwtVc aka_vcts must be a non-empty list of non-empty strings " <>
+                "that does not contain the vct value; got #{inspect(Map.get(claims, "aka_vcts"))}"
     end
   end
 
