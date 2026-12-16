@@ -30,6 +30,13 @@ defmodule Attesto.PresentationRequest do
   (`"dc_api"` and `"dc_api.jwt"`) require `:expected_origins` instead of
   `:response_uri` and omit `"state"` and `"response_uri"`. Optional values are
   included only when supplied with a non-`nil` value.
+
+  The builder accepts both DC API response modes defined by
+  [OpenID4VP 1.0 Appendix A.2](https://openid.net/specs/openid-4-verifiable-presentations-1_0-final.html#section-a.2).
+  A user agent following the [W3C Digital Credentials API Working Draft of
+  2026-12-04 §6.5](https://www.w3.org/TR/2026/WD-digital-credentials-20261204/#validate-request-data)
+  rejects OpenID4VP requests with any response mode other than `dc_api.jwt`.
+  Use `dc_api.jwt` for browser-mediated presentation.
   """
   @spec build(keyword()) :: %{required(String.t()) => term()}
   def build(opts) when is_list(opts) do

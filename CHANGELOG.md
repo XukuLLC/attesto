@@ -60,6 +60,11 @@ defaults in a minor release.
 - The `:ascii_whitespace` mode of `Attesto.Scope.parse/2` is deprecated
   and will be removed in 3.0.
 
+### Documentation
+
+- Document the browser requirement for `dc_api.jwt` (W3C Digital Credentials
+  API Working Draft of 2026-12-04 §6.5).
+
 ## [2.39.1] - 2026-12-14
 
 ### Security
