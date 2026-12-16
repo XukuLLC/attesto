@@ -63,6 +63,12 @@ defmodule Attesto.IDToken do
   host/RP decides which profile claims to assert) while the protocol claims
   stay authoritative.
 
+  Extra claim values are emitted as supplied, including `nil` (JSON `null`)
+  and `""`. For UserInfo, [OpenID Connect Core 1.0 §5.3.2](https://openid.net/specs/openid-connect-core-1_0-errata2.html#UserInfoResponse)
+  recommends omitting claims that are not returned and using neither JSON
+  `null` nor an empty string in their place. Follow the same practice for
+  ID Tokens by leaving those claims out of the `:extra_claims` map.
+
   ## Hash claims
 
   `at_hash` and `c_hash` use the same construction (OIDC Core §3.1.3.6,

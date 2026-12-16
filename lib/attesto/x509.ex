@@ -7,8 +7,14 @@ defmodule Attesto.X509 do
   PKIX implementation, then applies an optional `:certificate_trust` callback
   for additional host policy. The callback cannot replace path validation.
   Returns the verified leaf public JWK and authority key identifiers from the
-  validated chain, and the selected DER `:trust_anchor`. Hosts still own
-  ecosystem policy and revocation checking.
+  validated chain, and the selected DER `:trust_anchor`. This module has no
+  revocation subsystem. A host with its own revocation or deny list should
+  use the certificate's issuer and serial number
+  ([RFC 5280 §4.1.2.2](https://www.rfc-editor.org/rfc/rfc5280.html#section-4.1.2.2)),
+  or a hash of its SubjectPublicKeyInfo for a key-based list
+  ([RFC 5280 §4.1.2.7](https://www.rfc-editor.org/rfc/rfc5280.html#section-4.1.2.7)).
+  Avoid hashing the presented certificate bytes for this purpose because
+  different byte representations of a certificate can pass validation.
 
   `:purpose` defaults to `:generic`. The `:mdoc_issuer` purpose recognizes a
   critical mdoc document-signer extended key usage on the leaf certificate.
