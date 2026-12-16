@@ -64,6 +64,8 @@ defaults in a minor release.
 
 - Document the browser requirement for `dc_api.jwt` (W3C Digital Credentials
   API Working Draft of 2026-12-04 §6.5).
+- Document issuer and serial number or public-key identifiers for host
+  revocation lists (RFC 5280 §§4.1.2.2 and 4.1.2.7).
 
 ## [2.39.1] - 2026-12-14
 
