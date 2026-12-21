@@ -1,0 +1,16 @@
+{
+  "jose-vectors.json": {
+    "description": "Appendix A of draft-ietf-jose-hpke-pq-pqt-02: one AKP key, compact JWE and flattened JWE per algorithm",
+    "source": "https://github.com/panva/draft-jose-hpke-pq-pqt/blob/56727aa3c3d2e7dc8c175dd01ea8a9dcf9c12325/examples/jose-vectors.json",
+    "sha256": "97e5fd1c5bd417b3af3f8948e8c54914c7c9f544ad786182d18cf15a011bd2c0"
+  },
+  "kem-vectors.json": {
+    "description": "KEM and key-schedule vectors for the five KEMs, extracted from the Appendix A of each draft",
+    "sources": [
+      "https://www.ietf.org/archive/id/draft-ietf-hpke-pq-05.txt",
+      "https://www.ietf.org/archive/id/draft-irtf-cfrg-concrete-hybrid-kems-03.txt"
+    ],
+    "generator": "test/support/python/extract_hpke_pq_vectors.py",
+    "sha256": "146082cc5ff524157d15b31f74c1d8f360f8d735a7e01d3f4ccdde9ac5ba338b"
+  }
+}

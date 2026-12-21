@@ -80,5 +80,8 @@ ML-DSA support is opt-in and must not be added to the FAPI 2.0 algorithm
 allowlist. RFC 9881 certificates require an explicitly enabled trust policy and
 a capable runtime. Encrypted JOSE and wallet flows remain on their standardized
 classical algorithms; the project does not define a private ML-KEM JWE format.
+`Attesto.JWE.HPKE` implements draft-ietf-jose-hpke-pq-pqt-02 as an experiment
+for interoperability testing. It runs only when a caller names that revision
+and is outside the 2.x compatibility contract.
 See the [post-quantum deployment guide](guides/post_quantum.md) for rollout and
 rotation guidance.

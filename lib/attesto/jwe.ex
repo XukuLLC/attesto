@@ -14,10 +14,11 @@ defmodule Attesto.JWE do
   before decryption.
   """
 
+  alias Attesto.JWE.Compact
   alias Attesto.JWS
 
   @default_max_bytes 1_048_576
-  @max_header_bytes 16_384
+  @max_header_bytes Compact.max_header_bytes()
   @encs ~w(A128GCM A256GCM)
   @type key :: JOSE.JWK.t() | map()
   @type error :: :invalid_jwe | :invalid_key | :invalid_header | :invalid_options | :size_limit
@@ -55,16 +56,16 @@ defmodule Attesto.JWE do
 
   defp encrypt_bytes(recipient, plaintext, header, opts, deflate?) do
     with {:ok, limits} <- options(opts),
-         :ok <- within_limit(plaintext, limits.plaintext),
+         :ok <- Compact.within_limit(plaintext, limits.plaintext),
          :ok <- validate_header(header, opts),
          false <- Map.has_key?(header, "epk"),
          {:ok, key} <- recipient_key(recipient, :encrypt),
-         :ok <- within_limit(JWS.encode64(JSON.encode!(header)), @max_header_bytes),
+         :ok <- Compact.within_limit(JWS.encode64(JSON.encode!(header)), @max_header_bytes),
          header = if(deflate?, do: Map.put(header, "zip", "DEF"), else: header),
          ephemeral = JOSE.JWK.generate_key({:ec, "P-256"}),
          {_modules, compact} <- JOSE.JWE.block_encrypt({key, ephemeral}, plaintext, header) |> JOSE.JWE.compact(),
-         :ok <- within_limit(compact, limits.compact),
-         {:ok, _segments} <- split_compact(compact) do
+         :ok <- Compact.within_limit(compact, limits.compact),
+         {:ok, _segments} <- Compact.split(compact) do
       {:ok, compact}
     else
       true -> {:error, :invalid_header}
@@ -87,15 +88,15 @@ defmodule Attesto.JWE do
 
   def decrypt(recipient, compact, opts) when is_binary(compact) and is_list(opts) do
     with {:ok, limits} <- options(opts),
-         :ok <- within_limit(compact, limits.compact),
-         {:ok, segments} <- split_compact(compact),
-         {:ok, header} <- decode_header(segments.protected),
+         :ok <- Compact.within_limit(compact, limits.compact),
+         {:ok, segments} <- Compact.split(compact),
+         {:ok, header} <- Compact.decode_header(segments.protected),
          :ok <- validate_header(header, opts),
          :ok <- validate_ephemeral(header),
          :ok <- validate_segments(segments, limits.plaintext),
          {:ok, key} <- recipient_key(recipient, :decrypt),
          {:ok, plaintext} <- decrypt_bytes(key, compact),
-         :ok <- within_limit(plaintext, limits.plaintext) do
+         :ok <- Compact.within_limit(plaintext, limits.plaintext) do
       {:ok, plaintext, header}
     else
       {:error, _reason} = error -> error
@@ -114,8 +115,8 @@ defmodule Attesto.JWE do
   """
   @spec peek_protected_header(binary()) :: {:ok, map()} | {:error, :invalid_jwe | :invalid_header}
   def peek_protected_header(compact) when is_binary(compact) do
-    with {:ok, %{protected: protected}} <- split_compact(compact) do
-      decode_header(protected)
+    with {:ok, %{protected: protected}} <- Compact.split(compact) do
+      Compact.decode_header(protected)
     end
   end
 
@@ -147,9 +148,6 @@ defmodule Attesto.JWE do
     is_list(algs) and algs != [] and Enum.all?(algs, &(&1 == "ECDH-ES")) and
       is_list(encs) and encs != [] and Enum.all?(encs, &(&1 in @encs))
   end
-
-  defp within_limit(bytes, maximum) when byte_size(bytes) <= maximum, do: :ok
-  defp within_limit(_bytes, _maximum), do: {:error, :size_limit}
 
   defp validate_header(%{"alg" => "ECDH-ES", "enc" => enc} = header, opts) do
     accepted_encs = Keyword.get(opts, :accepted_encs, @encs)
@@ -193,10 +191,10 @@ defmodule Attesto.JWE do
     with true <- Attesto.Key.single_jwk_map?(key),
          :ok <- valid_p256_key(key),
          # An omitted `use` or `alg` places no restriction; a present JSON null
-         # is malformed, as `key_operations/2` already treats `key_ops`.
+         # is malformed, as `Compact.key_operations/2` already treats `key_ops`.
          true <- Map.fetch(key, "use") in [:error, {:ok, "enc"}],
          true <- Map.fetch(key, "alg") in [:error, {:ok, "ECDH-ES"}],
-         :ok <- key_operations(key, operation),
+         :ok <- Compact.key_operations(key, [Atom.to_string(operation), "deriveKey", "deriveBits"]),
          :ok <- private_key(key, operation) do
       jose_key = JOSE.JWK.from_map(key)
       {:ok, if(operation == :encrypt, do: JOSE.JWK.to_public(jose_key), else: jose_key)}
@@ -218,56 +216,12 @@ defmodule Attesto.JWE do
 
   defp valid_p256_key(_key), do: {:error, :invalid_key}
 
-  defp key_operations(key, operation) do
-    case Map.fetch(key, "key_ops") do
-      :error ->
-        :ok
-
-      {:ok, operations} when is_list(operations) and operations != [] ->
-        permitted = [Atom.to_string(operation), "deriveKey", "deriveBits"]
-
-        if Enum.all?(operations, &is_binary/1) and Enum.any?(operations, &(&1 in permitted)),
-          do: :ok,
-          else: {:error, :invalid_key}
-
-      _other ->
-        {:error, :invalid_key}
-    end
-  end
-
   defp private_key(_key, :encrypt), do: :ok
 
   defp private_key(key, :decrypt) do
     case JWS.decode64(Map.get(key, "d"), max_encoded_bytes: 43) do
       {:ok, bytes} when byte_size(bytes) == 32 -> :ok
       _other -> {:error, :invalid_key}
-    end
-  end
-
-  defp split_compact(compact) do
-    with [protected, rest] <- :binary.split(compact, "."),
-         [encrypted_key, rest] <- :binary.split(rest, "."),
-         [iv, rest] <- :binary.split(rest, "."),
-         [ciphertext, tag] <- :binary.split(rest, "."),
-         :nomatch <- :binary.match(tag, "."),
-         true <- protected != "" and byte_size(protected) <= @max_header_bytes do
-      {:ok, %{protected: protected, encrypted_key: encrypted_key, iv: iv, ciphertext: ciphertext, tag: tag}}
-    else
-      _other -> {:error, :invalid_jwe}
-    end
-  end
-
-  defp decode_header(encoded) do
-    case JWS.decode64(encoded, max_encoded_bytes: @max_header_bytes) do
-      {:ok, bytes} -> strict_json_map(bytes)
-      _other -> {:error, :invalid_header}
-    end
-  end
-
-  defp strict_json_map(bytes) do
-    case Attesto.StrictJSON.decode(bytes) do
-      {:ok, header} -> {:ok, header}
-      {:error, :invalid_json} -> {:error, :invalid_header}
     end
   end
 

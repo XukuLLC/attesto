@@ -16,4 +16,12 @@ case Attesto.Test.NodeBridge.availability() do
   {:skip, _reason} -> :ok
 end
 
-ExUnit.start(exclude: [:fuzz])
+# The experimental HPKE suites need ML-KEM in `:crypto` (`:hpke_seal`) and,
+# for anything that uses a private key, ML-KEM seed import (`:hpke_open`).
+# Exclude what the running release cannot do.
+hpke_excludes =
+  for {tag, operation} <- [hpke_seal: :seal, hpke_open: :open],
+      not Enum.all?(Attesto.HPKE.kems(), &Attesto.HPKE.supported?(&1, operation)),
+      do: tag
+
+ExUnit.start(exclude: [:fuzz | hpke_excludes])

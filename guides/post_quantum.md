@@ -341,12 +341,77 @@ global key-reuse history.
 
 ## Current boundary: encrypted JOSE and wallet protocols
 
-Attesto's encrypted JOSE and wallet-attestation paths currently use their
-standardized classical algorithms, including P-256 ECDH where required. Do not
-invent a private ML-KEM JWE encoding or silently substitute a new algorithm.
-Until an applicable standard and peer support exist, reduce exposure with
-hybrid TLS, short-lived artifacts, audience restriction, replay protection,
-key rotation, and minimum data retention.
+Attesto's encrypted JOSE and wallet-attestation paths use their standardized
+classical algorithms, including P-256 ECDH where required. `Attesto.JWE`,
+credential encryption, and the FAPI and HAIP profiles never select a
+post-quantum algorithm, and no metadata advertises one. Do not invent a
+private ML-KEM JWE encoding or silently substitute a new algorithm. Reduce
+exposure with hybrid TLS, short-lived artifacts, audience restriction, replay
+protection, key rotation, and minimum data retention.
+
+### Experimental: post-quantum HPKE JWE
+
+`Attesto.JWE.HPKE` implements the ten JWE algorithms of
+[draft-ietf-jose-hpke-pq-pqt-02](https://datatracker.ietf.org/doc/draft-ietf-jose-hpke-pq-pqt/02/),
+which entered JOSE Working Group Last Call on 2026-12-04:
+
+| `alg` | HPKE KEM | Public key | Encapsulated secret |
+| --- | --- | --- | --- |
+| `HPKE-8`, `HPKE-8-KE` | MLKEM768-P256 | 1249 bytes | 1153 bytes |
+| `HPKE-9`, `HPKE-9-KE` | MLKEM768-X25519 | 1216 bytes | 1120 bytes |
+| `HPKE-10`, `HPKE-10-KE` | MLKEM1024-P384 | 1665 bytes | 1665 bytes |
+| `HPKE-12`, `HPKE-12-KE` | ML-KEM-768 | 1184 bytes | 1088 bytes |
+| `HPKE-13`, `HPKE-13-KE` | ML-KEM-1024 | 1568 bytes | 1568 bytes |
+
+The plain names use Integrated Encryption, where HPKE encrypts the plaintext.
+The `-KE` names use Key Encryption, where HPKE encrypts a content encryption
+key for `A128GCM` or `A256GCM`.
+
+This is an Internet-Draft, not a published standard. The `alg` values are not
+final registry assignments, and the drafts underneath it
+(draft-ietf-hpke-hpke-05, draft-ietf-hpke-pq-05,
+draft-irtf-cfrg-hybrid-kems-12 and draft-irtf-cfrg-concrete-hybrid-kems-03)
+can still change. Use the module to test interoperability with a peer on the
+same revision. Do not protect long-lived data with it, and do not advertise
+its algorithms in metadata. It is outside the 2.x compatibility contract.
+
+```elixir
+opts = [draft: "draft-ietf-jose-hpke-pq-pqt-02"]
+{:ok, private_jwk} = Attesto.JWE.HPKE.generate_key("HPKE-8", opts)
+{:ok, public_jwk} = Attesto.JWE.HPKE.to_public(private_jwk)
+{:ok, compact} = Attesto.JWE.HPKE.encrypt(public_jwk, "payload", %{"alg" => "HPKE-8"}, opts)
+{:ok, "payload", _header} = Attesto.JWE.HPKE.decrypt(private_jwk, compact, opts)
+```
+
+- **The revision is named on every call.** Each function that reads or writes
+  the draft's formats takes `draft: "draft-ietf-jose-hpke-pq-pqt-02"` and
+  returns `{:error, :draft_opt_in_required}` without it. A release that
+  implements a later revision will require that revision's name, so
+  upgrading Attesto cannot change the wire format of an existing caller.
+- **Keys are AKP JWKs bound to one algorithm.** `alg` is the JWE algorithm,
+  `pub` the KEM public key, and `priv` the KEM seed: 64 bytes for ML-KEM, 32
+  bytes for a hybrid. An `HPKE-8` key does not decrypt an `HPKE-8-KE`
+  message. Decryption recomputes the public key from the seed and refuses a
+  JWK whose `pub` does not match.
+- **Decryption needs a runtime that released OTP does not yet provide.**
+  Encryption needs ML-KEM in `:crypto` (OTP 28.1 or later linked to OpenSSL
+  3.5 or later). Decryption and key generation also need
+  `:crypto.generate_key/3` to accept an ML-KEM seed. OTP 29.2 does not, so
+  there they return `{:error, :unsupported}`.
+  `Attesto.JWE.HPKE.supported?/2` reports what the running release can do.
+- **Compact serialization, HPKE base mode.** One recipient, no JWE AAD, no
+  `psk_id`, no `zip`, no critical extensions.
+- **The encapsulated secret dominates the size.** It travels as the JWE
+  Encrypted Key (Integrated Encryption) or in the `ek` header parameter (Key
+  Encryption). On top of the base64url-encoded content, a compact JWE carries
+  about 1.5 to 2.3 kB with Integrated Encryption and 2.1 to 3.1 kB with Key
+  Encryption. Check URL and header limits before carrying one there.
+
+The test suite decrypts every compact and flattened example of the draft's
+Appendix A and checks the KEMs against the vectors of draft-ietf-hpke-pq-05
+and draft-irtf-cfrg-concrete-hybrid-kems-03. `jwe_hpke_interop_test.exs`
+exchanges messages in both directions with the JavaScript `hpke` package when
+Node.js 24.7 or later is available.
 
 ## Rollout checklist
 

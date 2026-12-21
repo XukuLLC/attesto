@@ -482,6 +482,11 @@ uses an OpenSSL 3.5+ executable for the RFC's non-empty ML-DSA context. The
 existing signing, DPoP, client, and FAPI 2.0 defaults remain classical and
 unchanged.
 
+`Attesto.JWE.HPKE` is an experimental implementation of the post-quantum HPKE
+JWE algorithms in draft-ietf-jose-hpke-pq-pqt-02, for interoperability
+testing. It runs only when a call names that draft revision. `Attesto.JWE`,
+credential encryption, and every profile default stay on ECDH-ES.
+
 Use `mix attesto.crypto.audit` to inventory the running OTP/OpenSSL stack and
 read the [post-quantum deployment guide](guides/post_quantum.md) before enabling
 a new algorithm. The guide covers RFC 10024 hybrid TLS, rollover, fallback,
@@ -499,6 +504,7 @@ interoperability, and the encrypted-JOSE boundary.
 | RFC 9881 | Internet X.509 PKI Algorithm Identifiers for ML-DSA | Supported with explicit opt-in (`Attesto.X509`) |
 | RFC 10073 | Composite ML-DSA Signatures for X.509 | All 18 registered certificate algorithms supported for verification with explicit opt-in (`Attesto.X509`); no JOSE composite-key representation |
 | RFC 10024 | TLS 1.3 hybrid ML-KEM key exchange groups | Runtime/deployment capability; inventoried by `Attesto.CryptoAudit` |
+| `draft-ietf-jose-hpke-pq-pqt-02` | JOSE HPKE PQ and PQ/T Algorithm Registrations | Experimental (`Attesto.JWE.HPKE`): `HPKE-8`, `HPKE-9`, `HPKE-10`, `HPKE-12`, `HPKE-13` and their `-KE` forms in the compact serialization, with a per-call draft opt-in. Decryption and key generation need ML-KEM seed import in `:crypto`, which OTP 29.2 lacks |
 | RFC 7517 | JSON Web Key (JWK) | Supported |
 | RFC 7638 | JWK Thumbprint | Supported |
 | RFC 7800 | Proof-of-Possession Key Semantics (`cnf`) | Supported |
