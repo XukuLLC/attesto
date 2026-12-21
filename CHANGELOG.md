@@ -6,6 +6,23 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [Unreleased]
+
+### Added
+
+- Experimental `Attesto.JWE.HPKE` and `Attesto.HPKE`: compact JWE with the
+  post-quantum HPKE algorithms of draft-ietf-jose-hpke-pq-pqt-02 (`HPKE-8`,
+  `HPKE-9`, `HPKE-10`, `HPKE-12`, `HPKE-13` and their `-KE` Key Encryption
+  forms), with AKP keys whose `priv` is the KEM seed. Every call names the
+  revision with `draft: "draft-ietf-jose-hpke-pq-pqt-02"` and is refused with
+  `{:error, :draft_opt_in_required}` otherwise. `Attesto.JWE`, credential
+  encryption, profile defaults and published metadata are unchanged. Both
+  modules are outside the 2.x compatibility contract while the draft is
+  unpublished. Encryption needs ML-KEM in `:crypto`; decryption and key
+  generation also need `:crypto.generate_key/3` to accept an ML-KEM seed,
+  which OTP 29.2 does not, and return `{:error, :unsupported}` there. See the
+  [post-quantum deployment guide](guides/post_quantum.md).
+
 ## [2.40.0] - 2026-12-16
 
 ### Security
