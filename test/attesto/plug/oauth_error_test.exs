@@ -310,6 +310,48 @@ defmodule Attesto.Plug.OAuthErrorTest do
       assert body["host_rendered"] == true
     end
 
+    test "every refusal is halted when the :send_error hook sends without halting" do
+      send_error = fn conn, status, body -> Plug.Conn.send_resp(conn, status, JSON.encode!(body)) end
+      opts = [send_error: send_error]
+      base = conn(:get, "https://api.example.com/x")
+
+      refusals = [
+        OAuthError.missing_credentials(base, opts),
+        OAuthError.unauthorized(base, :bearer, "invalid_token", opts),
+        OAuthError.insufficient_user_authentication(base, :bearer, %{acr_values: "urn:acr:2fa"}, opts),
+        OAuthError.insufficient_scope(base, ["documents.read"], :bearer, opts),
+        OAuthError.temporarily_unavailable(base, opts)
+      ]
+
+      for refused <- refusals do
+        assert refused.state == :sent
+        assert refused.halted
+      end
+    end
+
+    test "a refusal is halted when an MFA :send_error hook returns the connection unsent" do
+      defmodule UnsentTransport do
+        @moduledoc false
+        def render(conn, _status, _body), do: conn
+        def render(conn, _status, _body, :extra), do: conn
+      end
+
+      base = conn(:get, "https://api.example.com/x")
+
+      for hook <- [{UnsentTransport, :render}, {UnsentTransport, :render, [:extra]}] do
+        refused = OAuthError.insufficient_scope(base, ["documents.read"], :bearer, send_error: hook)
+        assert refused.halted
+      end
+    end
+
+    test "a :send_error hook that returns something other than a connection raises" do
+      assert_raise ArgumentError, ~r/must return a Plug.Conn/, fn ->
+        OAuthError.insufficient_scope(conn(:get, "https://api.example.com/x"), ["documents.read"], :bearer,
+          send_error: fn _conn, _status, _body -> :ok end
+        )
+      end
+    end
+
     test "all three transport hooks compose on one 403 (full delegation shape)" do
       parent = self()
 
