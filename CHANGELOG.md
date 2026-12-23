@@ -8,6 +8,25 @@ defaults in a minor release.
 
 ## [Unreleased]
 
+### Security
+
+- Halt every refusal that is rendered through a host `:send_error` hook.
+  The resource-server plugs tell a refused request from an accepted one by
+  the halted connection, and only the built-in renderer halted it. A hook
+  that sent the response without calling `Plug.Conn.halt/1` let a request
+  refused for a missing or invalid token, an unmet step-up requirement, a
+  missing scope or a refused principal continue to the next plug.
+- Requires optional `plug >= 1.21.0 and < 2.0.0` (was `>= 1.20.6`). Plug 1.21.0 fixes
+  CVE-2026-155471, in which other local users could read uploaded files.
+
+### Behavior change
+
+- Previously, `Attesto.Plug.OAuthError` returned the connection from a
+  `:send_error`, `:policy_rejection_send_error` or
+  `:principal_unavailable_send_error` hook unchanged. Now it halts that
+  connection, and it raises `ArgumentError` when the hook returns something
+  other than a `Plug.Conn`. A hook that already halts is unaffected.
+
 ### Added
 
 - Experimental `Attesto.JWE.HPKE` and `Attesto.HPKE`: compact JWE with the

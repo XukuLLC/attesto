@@ -290,6 +290,26 @@ defmodule Attesto.Plug.RequireScopesTest do
       assert body["host_rendered"] == true
     end
 
+    test "a :send_error hook that does not halt cannot let a refused request continue" do
+      send_error = fn conn, status, body -> Plug.Conn.send_resp(conn, status, JSON.encode!(body)) end
+      opts = RequireScopes.init(scopes: ["documents.write"], send_error: send_error)
+
+      forbidden =
+        %{"scope" => "documents.read"}
+        |> with_claims()
+        |> RequireScopes.call(opts)
+
+      assert forbidden.status == 403
+      assert forbidden.halted
+
+      unauthenticated =
+        conn(:get, "https://api.example.com/x")
+        |> RequireScopes.call(opts)
+
+      assert unauthenticated.status == 401
+      assert unauthenticated.halted
+    end
+
     test ":no_store hook is threaded onto the 403" do
       opts =
         RequireScopes.init(

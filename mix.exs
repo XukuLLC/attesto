@@ -73,7 +73,7 @@ defmodule Attesto.MixProject do
       {:telemetry, "~> 1.0"},
       # Optional: the Attesto.Plug.* integration layer. Hosts that use the
       # plugs already have Plug; the core library does not require it.
-      {:plug, ">= 1.20.6 and < 2.0.0", optional: true},
+      {:plug, ">= 1.21.0 and < 2.0.0", optional: true},
       # Optional: pinned-address HTTP/HTTPS transport over Mint (`Attesto.PinnedHTTP`).
       {:mint, ">= 1.12.1 and < 2.0.0", optional: true},
 

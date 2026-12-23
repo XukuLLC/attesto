@@ -22,7 +22,11 @@ if Code.ensure_loaded?(Plug.Conn) do
     `DPoP-Nonce` when relevant), writes a small JSON body, and halts the
     pipeline. Hosts may override only the transport details with `:send_error`,
     `:www_authenticate`, and `:no_store` callbacks; the OAuth error code,
-    status, and challenge semantics remain owned here. This module is part of
+    status, and challenge semantics remain owned here. A `:send_error` hook
+    receives `(conn, status, body)` and returns the connection after sending
+    the response. The helper halts the connection the hook returns, so a
+    refused request never reaches the next plug even when the hook does not
+    call `Plug.Conn.halt/1`. This module is part of
     the optional `Attesto.Plug` layer; it only compiles when `Plug` is
     available.
     """
@@ -287,23 +291,34 @@ if Code.ensure_loaded?(Plug.Conn) do
       send_error_body(conn, status, body, opts)
     end
 
+    # The stop belongs to this module, not to the host hook. Every plug that
+    # calls these helpers reads `conn.halted` to tell a refusal from a pass,
+    # so the connection a `:send_error` hook returns is halted here whether or
+    # not the hook halted it.
     defp send_error_body(conn, status, body, opts) do
-      case Keyword.get(opts, :send_error) do
-        fun when is_function(fun, 3) ->
-          fun.(conn, status, body)
+      conn
+      |> render_error_body(status, body, Keyword.get(opts, :send_error))
+      |> halt_refusal()
+    end
 
-        {module, fun} when is_atom(module) and is_atom(fun) ->
-          apply(module, fun, [conn, status, body])
+    defp render_error_body(conn, status, body, fun) when is_function(fun, 3), do: fun.(conn, status, body)
 
-        {module, fun, extra} when is_atom(module) and is_atom(fun) and is_list(extra) ->
-          apply(module, fun, [conn, status, body | extra])
+    defp render_error_body(conn, status, body, {module, fun}) when is_atom(module) and is_atom(fun),
+      do: apply(module, fun, [conn, status, body])
 
-        _ ->
-          conn
-          |> put_resp_content_type("application/json")
-          |> send_resp(status, JSON.encode!(body))
-          |> halt()
-      end
+    defp render_error_body(conn, status, body, {module, fun, extra})
+         when is_atom(module) and is_atom(fun) and is_list(extra), do: apply(module, fun, [conn, status, body | extra])
+
+    defp render_error_body(conn, status, body, _none) do
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(status, JSON.encode!(body))
+    end
+
+    defp halt_refusal(%Plug.Conn{} = conn), do: halt(conn)
+
+    defp halt_refusal(_other) do
+      raise ArgumentError, "Attesto.Plug.OAuthError: the :send_error hook must return a Plug.Conn"
     end
 
     defp maybe_put(map, _key, nil), do: map
