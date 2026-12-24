@@ -5,6 +5,8 @@ defmodule Attesto.RefreshToken.Record do
 
   @max_issuer_bytes 2_048
   @issuer_claim_key "urn:attesto:refresh-token:issuer"
+  @certificate_claim_key "urn:attesto:refresh-token:x5t#S256"
+  @reserved_claim_keys [@issuer_claim_key, @certificate_claim_key]
   @stored_context_keys [:acr, :auth_time, :claims, :client_id, :dpop_jkt, :resource, :scope, :subject]
 
   @spec build_issue(map(), keyword(), pos_integer()) :: {map(), map()}
@@ -91,7 +93,8 @@ defmodule Attesto.RefreshToken.Record do
     exact_context_keys?(context) and valid_grant_context?(subject, scope, resource, client_id) and
       Record.optional_jkt?(dpop_jkt) and Claims.portable_json_object?(claims) and
       Record.optional_non_empty_binary?(acr) and Record.optional_non_negative_integer?(auth_time) and
-      valid_stored_issuer?(claims) and valid_stored_attestation?(context) and valid_family_deadline?(context)
+      valid_stored_bindings?(claims) and valid_stored_attestation?(context) and
+      valid_family_deadline?(context)
   end
 
   def valid_context?(_malformed), do: false
@@ -134,11 +137,18 @@ defmodule Attesto.RefreshToken.Record do
 
   @spec public_context(map()) :: map()
   def public_context(%{claims: claims} = context) do
-    case Map.pop(claims, @issuer_claim_key) do
-      {nil, public_claims} -> %{context | claims: public_claims}
-      {issuer, public_claims} -> context |> Map.put(:claims, public_claims) |> Map.put(:issuer, issuer)
-    end
+    context
+    |> Map.put(:claims, Map.drop(claims, @reserved_claim_keys))
+    |> put_present(:issuer, Map.get(claims, @issuer_claim_key))
+    |> put_present(:mtls_cert_thumbprint, Map.get(claims, @certificate_claim_key))
   end
+
+  @doc false
+  @spec certificate_thumbprint(map()) :: String.t() | nil
+  def certificate_thumbprint(%{claims: claims}), do: Map.get(claims, @certificate_claim_key)
+
+  defp put_present(context, _key, nil), do: context
+  defp put_present(context, key, value), do: Map.put(context, key, value)
 
   defp valid_grant_context?(subject, scope, resource, client_id) do
     Record.non_empty_binary?(subject) and Scope.valid_list?(scope) and valid_resource?(resource) and
@@ -179,6 +189,7 @@ defmodule Attesto.RefreshToken.Record do
     cond do
       not Record.optional_jkt?(dpop_jkt) -> {:error, :invalid_dpop_jkt}
       not Record.optional_jkt?(Map.get(context, :attestation_jkt)) -> {:error, :invalid_attestation_jkt}
+      not Record.optional_jkt?(Map.get(context, :mtls_cert_thumbprint)) -> {:error, :invalid_mtls_cert_thumbprint}
       not valid_host_claims?(Map.get(context, :claims, %{})) -> {:error, :invalid_claims}
       not Record.optional_non_empty_binary?(Map.get(context, :acr)) -> {:error, :invalid_acr}
       not Record.optional_non_negative_integer?(Map.get(context, :auth_time)) -> {:error, :invalid_auth_time}
@@ -195,7 +206,7 @@ defmodule Attesto.RefreshToken.Record do
       dpop_jkt: dpop_jkt,
       acr: Map.get(context, :acr),
       auth_time: Map.get(context, :auth_time),
-      claims: claims_with_issuer(context)
+      claims: claims_with_bindings(context)
     }
     |> put_attestation_binding(Map.get(context, :attestation_jkt))
   end
@@ -218,15 +229,22 @@ defmodule Attesto.RefreshToken.Record do
   end
 
   defp valid_host_claims?(claims) do
-    Claims.portable_json_object?(claims) and not Map.has_key?(claims, @issuer_claim_key)
+    Claims.portable_json_object?(claims) and not Enum.any?(@reserved_claim_keys, &Map.has_key?(claims, &1))
   end
 
-  defp claims_with_issuer(context) do
-    claims = Map.get(context, :claims, %{})
+  defp claims_with_bindings(context) do
+    context
+    |> Map.get(:claims, %{})
+    |> put_present(@issuer_claim_key, Map.get(context, :issuer))
+    |> put_present(@certificate_claim_key, Map.get(context, :mtls_cert_thumbprint))
+  end
 
-    case Map.fetch(context, :issuer) do
-      :error -> claims
-      {:ok, issuer} -> Map.put(claims, @issuer_claim_key, issuer)
+  defp valid_stored_bindings?(claims), do: valid_stored_issuer?(claims) and valid_stored_certificate?(claims)
+
+  defp valid_stored_certificate?(claims) do
+    case Map.fetch(claims, @certificate_claim_key) do
+      :error -> true
+      {:ok, thumbprint} -> Thumbprint.valid?(thumbprint)
     end
   end
 

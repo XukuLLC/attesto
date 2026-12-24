@@ -258,6 +258,51 @@ defmodule Attesto.RefreshTokenTest do
     assert {:ok, _} = RefreshToken.rotate(ETS, legacy.token, now: 1_001)
   end
 
+  test "a certificate binding is required on every rotation and retry" do
+    bound = jkt("certificate")
+    other = jkt("other-certificate")
+
+    assert {:ok, initial} = RefreshToken.issue(ETS, context(%{mtls_cert_thumbprint: bound}), now: 1_000)
+
+    assert {:error, :mtls_certificate_required} = RefreshToken.rotate(ETS, initial.token, now: 1_001)
+
+    assert {:error, :mtls_certificate_mismatch} =
+             RefreshToken.rotate(ETS, initial.token, mtls_cert_thumbprint: other, now: 1_001)
+
+    assert {:ok, %{consumed: false}} = ETS.get(Secret.hash(initial.token))
+
+    opts = [mtls_cert_thumbprint: bound, now: 1_001]
+    assert {:ok, child} = RefreshToken.rotate(ETS, initial.token, opts)
+    assert child.context.mtls_cert_thumbprint == bound
+    refute Enum.any?(Map.keys(child.context.claims), &String.starts_with?(&1, "urn:attesto:"))
+    assert {:ok, ^child} = RefreshToken.rotate(ETS, initial.token, Keyword.put(opts, :now, 1_002))
+
+    assert {:error, :mtls_certificate_required} = RefreshToken.rotate(ETS, child.token, now: 1_002)
+    assert {:ok, grandchild} = RefreshToken.rotate(ETS, child.token, Keyword.put(opts, :now, 1_002))
+
+    # A holder of the rotated token without the certificate is token reuse.
+    assert {:error, :reuse_detected} = RefreshToken.rotate(ETS, child.token, now: 1_003)
+    assert {:error, :invalid_grant} = RefreshToken.rotate(ETS, grandchild.token, Keyword.put(opts, :now, 1_003))
+  end
+
+  test "an unbound family ignores a presented certificate and stays unbound" do
+    assert {:ok, initial} = RefreshToken.issue(ETS, context(), now: 1_000)
+
+    assert {:ok, child} =
+             RefreshToken.rotate(ETS, initial.token, mtls_cert_thumbprint: jkt("certificate"), now: 1_001)
+
+    refute Map.has_key?(child.context, :mtls_cert_thumbprint)
+    assert {:ok, _} = RefreshToken.rotate(ETS, child.token, now: 1_002)
+  end
+
+  test "a certificate binding must be a thumbprint and cannot be set through host claims" do
+    assert {:error, :invalid_mtls_cert_thumbprint} =
+             RefreshToken.issue(ETS, context(%{mtls_cert_thumbprint: "bad"}))
+
+    assert {:error, :invalid_claims} =
+             RefreshToken.issue(ETS, context(%{claims: %{"urn:attesto:refresh-token:x5t#S256" => jkt("x")}}))
+  end
+
   test "cached successor attestation binding cannot be erased or replaced" do
     instance = jkt("instance")
 

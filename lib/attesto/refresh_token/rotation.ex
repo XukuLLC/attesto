@@ -147,6 +147,7 @@ defmodule Attesto.RefreshToken.Rotation do
   defp recover_successor_or_reuse(store, record, opts) do
     with :ok <- check_dpop(record.data, opts),
          :ok <- check_attestation(record.data, opts),
+         :ok <- check_certificate(record.data, opts),
          {:ok, scope} <- resolve_scope(record.data, opts),
          {:ok, resource} <- resolve_resource(record.data, opts),
          {:ok, successor} <- same_successor(record, scope, resource) do
@@ -277,12 +278,13 @@ defmodule Attesto.RefreshToken.Rotation do
   # Validate on the read (no consumption), then atomically commit the parent,
   # child, and retry state. A recoverable validation failure leaves the parent
   # intact for a corrected retry. The presenter's bindings (client, then DPoP
-  # key, then client instance key) are checked before expiry, so a presenter
+  # key, then client instance key, then certificate) are checked before expiry, so a presenter
   # that cannot prove them does not learn whether the token has expired.
   defp rotate_unconsumed(store, record, opts) do
     with :ok <- check_presenting_client(record, opts),
          :ok <- check_dpop(record.data, opts),
          :ok <- check_attestation(record.data, opts),
+         :ok <- check_certificate(record.data, opts),
          :ok <- check_expiry(record, opts),
          {:ok, scope} <- resolve_scope(record.data, opts),
          {:ok, resource} <- resolve_resource(record.data, opts) do
@@ -804,5 +806,18 @@ defmodule Attesto.RefreshToken.Rotation do
     if is_nil(Keyword.get(opts, :attestation_jkt)),
       do: :ok,
       else: {:error, :attestation_proof_unexpected}
+  end
+
+  # RFC 8705 §4: a public client's refresh token is bound to the certificate it
+  # presented at issuance. An unbound family ignores a presented certificate:
+  # a confidential client may replace its certificate between refreshes, and
+  # families issued before this binding existed carry none.
+  defp check_certificate(data, opts) do
+    case {TokenRecord.certificate_thumbprint(data), Keyword.get(opts, :mtls_cert_thumbprint)} do
+      {nil, _presented} -> :ok
+      {bound, bound} -> :ok
+      {_bound, nil} -> {:error, :mtls_certificate_required}
+      {_bound, _other} -> {:error, :mtls_certificate_mismatch}
+    end
   end
 end

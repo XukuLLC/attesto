@@ -85,6 +85,18 @@ defmodule Attesto.RefreshToken do
   even when its DPoP key differs. An unbound legacy token rejects a presented
   instance key; its original binding cannot be reconstructed after issuance.
 
+  ## Certificate binding
+
+  A public client that uses certificate-bound access tokens is bound to its
+  certificate by passing `:mtls_cert_thumbprint` (the RFC 8705 §3.1
+  `x5t#S256` value) in the issuing context, as RFC 8705 §4 describes. Every
+  rotation and retry must then present the same thumbprint:
+  `:mtls_certificate_required` when it is absent, `:mtls_certificate_mismatch`
+  when it differs. A family without this binding ignores a presented
+  certificate, so confidential clients can replace theirs and families issued
+  before this binding existed keep working. The value is stored like the issuer
+  binding below, so stores need no schema change.
+
   ## Issuer binding
 
   A host that may share a refresh store across authorization-server issuers can
@@ -134,6 +146,7 @@ defmodule Attesto.RefreshToken do
           optional(:issuer) => String.t(),
           optional(:dpop_jkt) => String.t() | nil,
           optional(:attestation_jkt) => String.t() | nil,
+          optional(:mtls_cert_thumbprint) => String.t() | nil,
           optional(:claims) => map()
         }
 
@@ -160,6 +173,7 @@ defmodule Attesto.RefreshToken do
           | :invalid_issuer
           | :invalid_dpop_jkt
           | :invalid_attestation_jkt
+          | :invalid_mtls_cert_thumbprint
           | :invalid_claims
           | :invalid_acr
           | :invalid_auth_time
@@ -182,6 +196,8 @@ defmodule Attesto.RefreshToken do
           | :attestation_proof_required
           | :attestation_proof_unexpected
           | :attestation_binding_mismatch
+          | :mtls_certificate_required
+          | :mtls_certificate_mismatch
 
   @doc """
   Issue a refresh token for `context` and persist it via `store`.
@@ -189,7 +205,8 @@ defmodule Attesto.RefreshToken do
   `context` MUST carry `:subject`; optional `:scope` (list, default
   `[]`), `:client_id`, `:issuer` (the exact authorization-server issuer),
   `:dpop_jkt` (binds the token to a DPoP key),
-  `:attestation_jkt` (the verified Client Instance Key), and
+  `:attestation_jkt` (the verified Client Instance Key),
+  `:mtls_cert_thumbprint` (binds the token to a client certificate), and
   `:claims` (a lossless, string-keyed I-JSON object of host context; persisted
   numbers are exact-range integers, not floats).
 
@@ -251,6 +268,9 @@ defmodule Attesto.RefreshToken do
       tokens).
     * `:attestation_jkt` - the authenticated Client Instance Key thumbprint,
       required for an attestation-bound family independently of its DPoP key.
+    * `:mtls_cert_thumbprint` - the presented client certificate's `x5t#S256`
+      thumbprint, required for a certificate-bound family and ignored for any
+      other.
     * `:client_id` - the authenticated presenting client. When the token
       was issued with a `client_id`, rotation is fail-closed: it MUST
       present a matching one (`:client_required` if absent,
