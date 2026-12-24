@@ -106,6 +106,45 @@ defmodule Attesto.PinnedHTTPTest do
       end
     end
 
+    test "#{entry}: bounds the total size of repeated informational heads" do
+      {listener, port} = tcp_listener()
+      interim = "HTTP/1.1 103 Early Hints\r\nlink: " <> String.duplicate("a", 65_536) <> "\r\n\r\n"
+
+      spawn_link(fn ->
+        {:ok, socket} = :gen_tcp.accept(listener, 2_000)
+        read_request(:gen_tcp, socket, "")
+        for _ <- 1..32, do: :gen_tcp.send(socket, interim)
+        :gen_tcp.recv(socket, 0, 1_000)
+        :gen_tcp.close(socket)
+      end)
+
+      for_limit = if @entry == :passive_request, do: [body_limit: :discard], else: []
+      assert {:error, {:maybe_sent, :too_large}} = call(@entry, target(port), for_limit)
+    end
+
+    test "#{entry}: returns only the final response's headers" do
+      {listener, port} = tcp_listener()
+
+      spawn_link(fn ->
+        {:ok, socket} = :gen_tcp.accept(listener, 2_000)
+        read_request(:gen_tcp, socket, "")
+
+        :gen_tcp.send(
+          socket,
+          "HTTP/1.1 103 Early Hints\r\nx-interim: 1\r\n\r\n" <>
+            "HTTP/1.1 200 OK\r\nx-final: 1\r\ncontent-length: 2\r\n\r\nok"
+        )
+
+        :gen_tcp.close(socket)
+      end)
+
+      assert {:ok, response} = call(@entry, target(port))
+      assert Map.keys(response) |> Enum.sort() == [:body, :headers, :status]
+      assert %{status: 200, body: "ok"} = response
+      assert List.keymember?(response.headers, "x-final", 0)
+      refute List.keymember?(response.headers, "x-interim", 0)
+    end
+
     @tag :capture_log
     test "#{entry}: a failed handshake is retried on a fresh connection and sends one POST" do
       parent = self()

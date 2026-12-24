@@ -17,7 +17,9 @@ if Code.ensure_loaded?(Mint.HTTP) do
         for the entire request (default: 15 seconds from entry).
       * `:receive_timeout` - streaming idle-read timeout in milliseconds
         (default `:infinity`), capped by the remaining deadline.
-      * `:body_limit` - maximum response bytes (default 1 MiB), or `:discard`.
+      * `:body_limit` - maximum response body bytes (default 1 MiB), or `:discard`.
+        Response heads are bounded separately: 512 KiB across the exchange,
+        informational (1xx) responses included, else `:too_large`.
       * `:connect_timeout` - milliseconds per connection attempt (default
         3,000), always capped by the remaining deadline.
       * `:max_attempts` - positive attempt bound (default 3).
@@ -45,6 +47,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
     classified at the same boundary; unexpected failures are transport causes.
     """
 
+    @head_limit 524_288
     @protected_transport_options [
       :cb_info,
       :server_name_indication,
@@ -233,11 +236,12 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     defp consume(conn, ref, config, :active) do
-      receive_active(conn, ref, config.deadline, config.body_limit, %{status: nil, headers: [], body: ""})
+      response = %{status: nil, headers: [], body: "", head_bytes: 0}
+      receive_active(conn, ref, config.deadline, config.body_limit, response)
     end
 
     defp consume(conn, ref, config, :passive) do
-      receive_passive(conn, ref, config, {:head, nil, []}, config.on_head, config.on_data, 0)
+      receive_passive(conn, ref, config, {:head, nil, []}, config.on_head, config.on_data, {0, 0})
     end
 
     defp connect_attempt(target, config, mode, attempt) do
@@ -384,7 +388,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
             {:done, completed} ->
               _ = Mint.HTTP.close(next_conn)
-              {:ok, completed}
+              {:ok, Map.delete(completed, :head_bytes)}
 
             {:error, reason} ->
               close_with_error(next_conn, reason)
@@ -396,9 +400,18 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     defp fold_active_events(events, request_ref, body_limit, response) do
+      head_bytes = response.head_bytes + head_bytes(events, request_ref)
+
+      if head_bytes > @head_limit,
+        do: {:error, :too_large},
+        else: fold_active_response(events, request_ref, body_limit, %{response | head_bytes: head_bytes})
+    end
+
+    defp fold_active_response(events, request_ref, body_limit, response) do
       Enum.reduce_while(events, {:cont, response}, fn
+        # A new status line after a 1xx informational response starts a new head.
         {:status, ^request_ref, status}, {:cont, acc} ->
-          {:cont, {:cont, %{acc | status: status}}}
+          {:cont, {:cont, %{acc | status: status, headers: []}}}
 
         {:headers, ^request_ref, headers}, {:cont, acc} ->
           {:cont, {:cont, %{acc | headers: acc.headers ++ headers}}}
@@ -434,7 +447,8 @@ if Code.ensure_loaded?(Mint.HTTP) do
     defp recv_passive(conn, ref, config, state, on_head, on_data, bytes) do
       case Mint.HTTP.recv(conn, 0, max(0, min(remaining(config), config.receive_timeout))) do
         {:ok, conn, responses} ->
-          bytes = bytes + response_bytes(responses, ref)
+          {head_bytes, body_bytes} = bytes
+          bytes = {head_bytes + head_bytes(responses, ref), body_bytes + response_bytes(responses, ref)}
 
           case passive_events(responses, ref, config.body_limit, bytes, state, on_head, on_data) do
             {:cont, next_state} ->
@@ -458,10 +472,29 @@ if Code.ensure_loaded?(Mint.HTTP) do
       end)
     end
 
+    # Mint bounds each header section; informational (1xx) responses may repeat
+    # without limit, so the total across one exchange is bounded here. The fixed
+    # part is the RFC 9113 §6.5.2 per-field allowance.
+    defp head_bytes(events, ref) do
+      Enum.reduce(events, 0, fn
+        {:status, ^ref, _status}, size ->
+          size + 32
+
+        {:headers, ^ref, headers}, size ->
+          Enum.reduce(headers, size, fn {name, value}, total -> total + byte_size(name) + byte_size(value) + 32 end)
+
+        _other, size ->
+          size
+      end)
+    end
+
+    defp passive_events(_responses, _ref, _limit, {head_bytes, _bytes}, _state, _on_head, _on_data)
+         when head_bytes > @head_limit, do: {:done, {:error, :too_large}}
+
     defp passive_events(responses, ref, :discard, _bytes, state, on_head, _on_data),
       do: handle_passive_responses(responses, ref, state, on_head, fn _, acc -> {:cont, acc} end)
 
-    defp passive_events(_responses, _ref, limit, bytes, _state, _on_head, _on_data) when bytes > limit,
+    defp passive_events(_responses, _ref, limit, {_head_bytes, bytes}, _state, _on_head, _on_data) when bytes > limit,
       do: {:done, {:error, :too_large}}
 
     defp passive_events(responses, ref, _limit, _bytes, state, on_head, on_data),

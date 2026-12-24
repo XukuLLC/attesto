@@ -6,6 +6,27 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [2.42.0] - 2026-12-24
+
+### Security
+
+- A refresh token can be bound to the client certificate it was issued to
+  (RFC 8705 §4). Pass `:mtls_cert_thumbprint` in the context given to
+  `Attesto.RefreshToken.issue/3` and as an option to `rotate/3`. A bound
+  family rejects a missing certificate with `:mtls_certificate_required` and a
+  different one with `:mtls_certificate_mismatch`. Families without the binding
+  are unaffected. The value is kept in the stored `:claims` beside the issuer
+  binding, so custom refresh stores need no change or migration.
+- `Attesto.PinnedHTTP` limits the total size of response heads to 512 KiB,
+  counting informational (1xx) responses, and fails with `:too_large` above
+  it. Previously repeated 1xx responses were limited only by the deadline.
+
+### Fixed
+
+- `Attesto.PinnedHTTP.request/2` and `request_inline/2` return only the final
+  response's headers. Previously headers of a preceding 1xx response were
+  included.
+
 ## [2.41.0] - 2026-12-23
 
 ### Security
