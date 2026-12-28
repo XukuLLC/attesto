@@ -20,7 +20,7 @@ defmodule Attesto.MixProject do
   alias Attesto.Test.DPoPVerifier, as: TestDPoPVerifier
   alias Attesto.Test.LogMessages
 
-  @version "2.42.0"
+  @version "2.43.0"
   @url "https://github.com/XukuLLC/attesto"
   @maintainers ["Neil Berkman"]
 
@@ -75,7 +75,7 @@ defmodule Attesto.MixProject do
       # plugs already have Plug; the core library does not require it.
       {:plug, ">= 1.21.0 and < 2.0.0", optional: true},
       # Optional: pinned-address HTTP/HTTPS transport over Mint (`Attesto.PinnedHTTP`).
-      {:mint, ">= 1.12.1 and < 2.0.0", optional: true},
+      {:mint, ">= 1.12.2 and < 2.0.0", optional: true},
 
       # test - cross-language parity / contract tests drive a reference
       # joserfc/cryptography stack in-process via the erlang_python `:py`

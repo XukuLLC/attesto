@@ -1,15 +1,19 @@
 defmodule Attesto.CodeStoreRequiredTest do
   use ExUnit.Case, async: true
 
-  for {missing, arity} <- Attesto.CodeStore.behaviour_info(:callbacks) do
+  alias Attesto.CodeStore.ETS
+
+  @required Attesto.CodeStore.behaviour_info(:callbacks) -- Attesto.CodeStore.behaviour_info(:optional_callbacks)
+
+  for {missing, arity} <- @required do
     module = Module.concat(__MODULE__, Macro.camelize(Atom.to_string(missing)))
 
     definitions =
-      for {name, count} <- Attesto.CodeStore.behaviour_info(:callbacks), name != missing do
+      for {name, count} <- @required, name != missing do
         args = Macro.generate_arguments(count, __MODULE__)
 
         quote do
-          defdelegate unquote(name)(unquote_splicing(args)), to: Attesto.CodeStore.ETS
+          defdelegate unquote(name)(unquote_splicing(args)), to: ETS
         end
       end
 
@@ -22,5 +26,17 @@ defmodule Attesto.CodeStoreRequiredTest do
         Attesto.AuthorizationCode.redeem(unquote(module), "unknown", %{})
       end
     end
+  end
+
+  defmodule WithoutOptionalLinks do
+    for {name, count} <-
+          Attesto.CodeStore.behaviour_info(:callbacks) -- Attesto.CodeStore.behaviour_info(:optional_callbacks) do
+      args = Macro.generate_arguments(count, __MODULE__)
+      defdelegate unquote(name)(unquote_splicing(args)), to: ETS
+    end
+  end
+
+  test "a store without the optional token-link callbacks is accepted" do
+    assert :ok = Attesto.CodeStore.validate!(WithoutOptionalLinks)
   end
 end

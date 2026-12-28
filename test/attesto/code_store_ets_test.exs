@@ -38,7 +38,7 @@ defmodule Attesto.CodeStore.ETSTest do
   end
 
   test "prevents non-owner processes from mutating its tables directly" do
-    for table <- [ETS, ETS.Tokens] do
+    for table <- [ETS, ETS.Tokens, ETS.Links] do
       assert :ets.info(table, :protection) == :protected
       assert_raise ArgumentError, fn -> :ets.insert(table, {"injected", true}) end
     end
@@ -148,5 +148,64 @@ defmodule Attesto.CodeStore.ETSTest do
     assert :ok = ETS.claim("hash-expired")
     # Still single use even when expired.
     assert :error = ETS.claim("hash-expired")
+  end
+
+  describe "family and derived token links" do
+    defp redeemed(hash, family, jti, expiry) do
+      :ok = ETS.put(record(hash))
+      :ok = ETS.claim(hash)
+      {:ok, false} = ETS.finish(hash, %{family_id: family, subject: "usr_42", replay_retain_until: nil})
+      :ok = ETS.record_access_token_for_code(hash, jti, expiry)
+    end
+
+    test "revoking a family revokes tokens minted from it after redemption" do
+      expiry = System.system_time(:second) + 600
+      redeemed("code-a", "family-a", "redeemed-jti", expiry)
+      :ok = ETS.record_family_access_token("family-a", "refreshed-jti", expiry)
+      :ok = ETS.record_family_access_token("family-b", "other-family-jti", expiry)
+      refute ETS.access_token_revoked?("refreshed-jti")
+
+      :ok = ETS.revoke_family_access_tokens("family-a")
+
+      assert ETS.access_token_revoked?("redeemed-jti")
+      assert ETS.access_token_revoked?("refreshed-jti")
+      refute ETS.access_token_revoked?("other-family-jti")
+    end
+
+    test "a derived token follows its parent's family, whether the parent was redeemed or refreshed" do
+      expiry = System.system_time(:second) + 600
+      redeemed("code-b", "family-b", "parent-jti", expiry)
+      :ok = ETS.record_family_access_token("family-b", "refreshed-parent", expiry)
+      :ok = ETS.record_derived_access_token("parent-jti", "exchanged-1", expiry)
+      :ok = ETS.record_derived_access_token("refreshed-parent", "exchanged-2", expiry)
+      :ok = ETS.record_derived_access_token("unlinked-parent", "exchanged-3", expiry)
+
+      :ok = ETS.revoke_family_access_tokens("family-b")
+
+      assert ETS.access_token_revoked?("exchanged-1")
+      assert ETS.access_token_revoked?("exchanged-2")
+      refute ETS.access_token_revoked?("exchanged-3")
+    end
+
+    test "a token linked to a family that is already revoked is revoked at once" do
+      expiry = System.system_time(:second) + 600
+      redeemed("code-c", "family-c", "first-jti", expiry)
+      :ok = ETS.revoke_family_access_tokens("family-c")
+
+      :ok = ETS.record_family_access_token("family-c", "late-jti", expiry)
+      :ok = ETS.record_derived_access_token("first-jti", "late-derived", expiry)
+
+      assert ETS.access_token_revoked?("late-jti")
+      assert ETS.access_token_revoked?("late-derived")
+    end
+
+    test "expired links are swept" do
+      now = System.system_time(:second)
+      :ok = ETS.record_family_access_token("family-d", "short-lived", now - 1)
+      send(ETS, :sweep)
+      :sys.get_state(ETS)
+      assert :ets.lookup(ETS.Links, "short-lived") == []
+      assert :ets.lookup(ETS.Tokens, "short-lived") == []
+    end
   end
 end

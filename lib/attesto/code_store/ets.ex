@@ -18,7 +18,10 @@ defmodule Attesto.CodeStore.ETS do
   use Attesto.Store.ETS,
     default_sweep_interval_ms: 30_000,
     table_options: [:set, :protected, :named_table, read_concurrency: true],
-    extra_tables: [{__MODULE__.Tokens, [:set, :protected, :named_table, read_concurrency: true]}],
+    extra_tables: [
+      {__MODULE__.Tokens, [:set, :protected, :named_table, read_concurrency: true]},
+      {__MODULE__.Links, [:set, :protected, :named_table]}
+    ],
     reset: :server
 
   @impl Attesto.CodeStore
@@ -57,6 +60,16 @@ defmodule Attesto.CodeStore.ETS do
   def revoke_access_token_for_code(hash), do: GenServer.call(__MODULE__, {:revoke, hash})
   @impl Attesto.CodeStore
   def revoke_family_access_tokens(family), do: GenServer.call(__MODULE__, {:revoke_family, family})
+  @impl Attesto.CodeStore
+  def record_family_access_token(family, jti, expiry)
+      when is_binary(family) and family != "" and is_binary(jti) and jti != "" and is_integer(expiry),
+      do: GenServer.call(__MODULE__, {:link_family, family, jti, expiry})
+
+  @impl Attesto.CodeStore
+  def record_derived_access_token(parent, jti, expiry)
+      when is_binary(parent) and is_binary(jti) and jti != "" and is_integer(expiry),
+      do: GenServer.call(__MODULE__, {:link_derived, parent, jti, expiry})
+
   @impl Attesto.CodeStore
   def access_token_revoked?(jti) do
     case :ets.lookup(__MODULE__.Tokens, jti) do
@@ -145,7 +158,24 @@ defmodule Attesto.CodeStore.ETS do
     {:reply, :ok, state}
   end
 
+  def handle_call({:link_family, family, jti, expiry}, _from, state) do
+    {:reply, link(family, jti, expiry, family_revoked?(family)), state}
+  end
+
+  def handle_call({:link_derived, parent, jti, expiry}, _from, state) do
+    case token_family(parent) do
+      nil -> :ok
+      family -> link(family, jti, expiry, access_token_revoked?(parent) or family_revoked?(family))
+    end
+
+    {:reply, :ok, state}
+  end
+
   def handle_call({:revoke_family, family}, _from, state) do
+    for [jti, expiry] <- :ets.match(__MODULE__.Links, {:"$1", family, :"$2"}) do
+      :ets.insert(__MODULE__.Tokens, {jti, expiry, true})
+    end
+
     :ets.foldl(
       fn
         {_hash, %{state: :redeemed, redemption: %{family_id: ^family}} = record, token, _}, acc ->
@@ -160,6 +190,30 @@ defmodule Attesto.CodeStore.ETS do
     )
 
     {:reply, :ok, state}
+  end
+
+  defp link(family, jti, expiry, revoked) do
+    :ets.insert(__MODULE__.Links, {jti, family, expiry})
+    :ets.insert(__MODULE__.Tokens, {jti, expiry, revoked})
+    :ok
+  end
+
+  # A family's code record is revoked once its family has been revoked.
+  defp family_revoked?(family) do
+    :ets.match(__MODULE__, {:_, %{redemption: %{family_id: family}}, :_, true}) != []
+  end
+
+  defp token_family(jti) do
+    case :ets.lookup(__MODULE__.Links, jti) do
+      [{^jti, family, _expiry}] ->
+        family
+
+      [] ->
+        case :ets.match(__MODULE__, {:_, %{redemption: %{family_id: :"$1"}}, %{jti: jti}, :_}) do
+          [[family] | _] when is_binary(family) -> family
+          _ -> nil
+        end
+    end
   end
 
   defp cut_off(%{state: :live, code_hash: hash}, _token, _revoked, count) do
@@ -195,6 +249,11 @@ defmodule Attesto.CodeStore.ETS do
   end
 
   defp delete_expired(now) do
+    for [jti] <- :ets.select(__MODULE__.Links, [{{:"$1", :_, :"$2"}, [{:"=<", :"$2", now}], [[:"$1"]]}]) do
+      :ets.delete(__MODULE__.Links, jti)
+      :ets.delete(__MODULE__.Tokens, jti)
+    end
+
     :ets.foldl(
       fn {hash, record, token, _}, acc ->
         if expired?(record, token, now), do: delete_record(hash, token)

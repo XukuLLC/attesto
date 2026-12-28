@@ -23,7 +23,8 @@ defmodule Attesto.Test.CodeStoreAgent do
   @doc "Define a named Agent code-store fixture and its inspection helpers."
   defmacro __using__(_opts) do
     definitions =
-      for {name, arity} <- Attesto.CodeStore.behaviour_info(:callbacks) do
+      for {name, arity} <-
+            Attesto.CodeStore.behaviour_info(:callbacks) -- Attesto.CodeStore.behaviour_info(:optional_callbacks) do
         args = Macro.generate_arguments(arity, __MODULE__)
 
         quote do

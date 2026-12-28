@@ -6,7 +6,15 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
-## [Unreleased]
+## [2.43.0] - 2026-12-28
+
+### Security
+
+- The optional Mint dependency now requires `>= 1.12.2` (was `>= 1.12.1`), and
+  the lock moves to 1.12.2. Mint 1.12.1 and earlier spent CPU on every HTTP/1
+  body fragment and HTTP/2 response when a server sent an unbounded
+  `content-length` value (EEF-CVE-2026-155482). `Attesto.PinnedHTTP` uses Mint
+  for outbound fetches, including to hosts a client names.
 
 ### Behavior change
 
@@ -21,6 +29,23 @@ defaults in a minor release.
   `Attesto.Plug.ResourceScopes` build their catalog in `init/1`, so a wildcard
   `:scope_hierarchy` key now fails when the plug is initialized. A host that
   relied on such a key grants the implied scopes directly instead.
+
+### Added
+
+- `Attesto.CodeStore` has two optional callbacks,
+  `record_family_access_token/3` and `record_derived_access_token/3`. They link
+  an access token minted from a refresh family, or derived from another token
+  by exchange, so that `revoke_family_access_tokens/1` revokes it too. Before,
+  revoking a family after authorization-code reuse reached only the access
+  token minted at redemption; tokens minted at refresh or exchange stayed valid
+  until they expired. `Attesto.CodeStore.ETS` implements both.
+  `Attesto.CodeStore.validate!/1` no longer requires optional callbacks, and
+  `Attesto.Test.CodeStoreContract` checks the link callbacks when a store
+  implements them.
+- `Attesto.VpToken.verify/2` takes `:key_binding_algs`, the algorithms accepted
+  for SD-JWT key-binding JWTs, and `Attesto.PresentationSession` forwards it.
+  A verifier passes the `kb-jwt_alg_values` it advertises. The default is
+  unchanged: every algorithm in `Attesto.SigningAlg.allowed/0`.
 
 ## [2.42.0] - 2026-12-24
 
