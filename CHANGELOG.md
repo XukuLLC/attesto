@@ -6,7 +6,15 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
-## [Unreleased]
+## [2.43.0] - 2026-12-28
+
+### Security
+
+- The optional Mint dependency now requires `>= 1.12.2` (was `>= 1.12.1`), and
+  the lock moves to 1.12.2. Mint 1.12.1 and earlier spent CPU on every HTTP/1
+  body fragment and HTTP/2 response when a server sent an unbounded
+  `content-length` value (EEF-CVE-2026-155482). `Attesto.PinnedHTTP` uses Mint
+  for outbound fetches, including to hosts a client names.
 
 ### Behavior change
 
