@@ -114,7 +114,8 @@ defmodule Attesto.PresentationSession do
   to `Attesto.VpToken.verify/2` only when explicitly supplied by the caller.
   `:accepted_algs` applies to SD-JWT and mdoc issuer signatures and is forwarded;
   mdoc defaults to ES256 and can opt into ES384 and ES512. Holder-binding
-  verification stays separate. `:enforce_fapi_alg_policy` applies only to SD-JWT.
+  verification stays separate; `:key_binding_algs` limits SD-JWT key-binding
+  JWT algorithms and is forwarded. `:enforce_fapi_alg_policy` applies only to SD-JWT.
   `:certificate_trust` and `:haip` are forwarded for certificate trust; the
   callback is not stored, and `:haip` defaults to `true`. Certificate anchors
   must be set in `:issuer_trust` at creation. Passing `:trusted_certificates`
@@ -454,6 +455,7 @@ defmodule Attesto.PresentationSession do
           :formats,
           :legacy_scalar_values,
           :accepted_algs,
+          :key_binding_algs,
           :enforce_fapi_alg_policy,
           :certificate_trust,
           :haip,

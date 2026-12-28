@@ -116,6 +116,9 @@ defmodule Attesto.VpToken do
   independently of holder authentication. For mdoc it defaults to `["ES256"]`
   and can include `"ES384"` and `"ES512"`, with strict EC curve pairing.
   `:enforce_fapi_alg_policy` applies only to SD-JWT issuer verification.
+  `:key_binding_algs` limits the algorithms accepted for SD-JWT key-binding
+  JWTs; a verifier passes the `kb-jwt_alg_values` it advertises. It defaults
+  to every algorithm in `Attesto.SigningAlg.allowed/0`.
   `:expected_query_ids` identifies individually required entries;
   `:permitted_query_ids` can include optional requested entries.
   `:required_credential_sets` carries DCQL's AND-of-ORs response rule as a list
@@ -309,7 +312,7 @@ defmodule Attesto.VpToken do
       constraints: constraints,
       issuer_source: issuer_source,
       verify_opts: verify_opts,
-      binding_opts: [nonce: nonce, audience: audience] ++ now_opts(opts),
+      binding_opts: [nonce: nonce, audience: audience] ++ now_opts(opts) ++ key_binding_algs(opts),
       mdoc_context: mdoc_context(nonce, audience, opts)
     }
 
@@ -944,6 +947,13 @@ defmodule Attesto.VpToken do
   defp invalid_formats!(formats) do
     raise ArgumentError,
           "Attesto.VpToken :formats must map query IDs to \"dc+sd-jwt\" or \"mso_mdoc\"; got #{inspect(formats)}"
+  end
+
+  defp key_binding_algs(opts) do
+    case Keyword.fetch(opts, :key_binding_algs) do
+      {:ok, algs} -> [accepted_algs: algs]
+      :error -> []
+    end
   end
 
   defp now_opts(opts) do

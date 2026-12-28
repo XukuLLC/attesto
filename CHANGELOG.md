@@ -22,6 +22,23 @@ defaults in a minor release.
   `:scope_hierarchy` key now fails when the plug is initialized. A host that
   relied on such a key grants the implied scopes directly instead.
 
+### Added
+
+- `Attesto.CodeStore` has two optional callbacks,
+  `record_family_access_token/3` and `record_derived_access_token/3`. They link
+  an access token minted from a refresh family, or derived from another token
+  by exchange, so that `revoke_family_access_tokens/1` revokes it too. Before,
+  revoking a family after authorization-code reuse reached only the access
+  token minted at redemption; tokens minted at refresh or exchange stayed valid
+  until they expired. `Attesto.CodeStore.ETS` implements both.
+  `Attesto.CodeStore.validate!/1` no longer requires optional callbacks, and
+  `Attesto.Test.CodeStoreContract` checks the link callbacks when a store
+  implements them.
+- `Attesto.VpToken.verify/2` takes `:key_binding_algs`, the algorithms accepted
+  for SD-JWT key-binding JWTs, and `Attesto.PresentationSession` forwards it.
+  A verifier passes the `kb-jwt_alg_values` it advertises. The default is
+  unchanged: every algorithm in `Attesto.SigningAlg.allowed/0`.
+
 ## [2.42.0] - 2026-12-24
 
 ### Security

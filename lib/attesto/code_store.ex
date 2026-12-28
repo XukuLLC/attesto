@@ -8,8 +8,9 @@ defmodule Attesto.CodeStore do
   `:claimed` (issuing tokens), and `:redeemed` (issuance finished).
   `read/1` returns these as named fields, never as an error or metadata flag.
 
-  All callbacks are required. `validate!/1` refuses an incomplete store with
-  the missing callback's name. There are no capability-dependent tiers.
+  Every callback is required except `record_family_access_token/3` and
+  `record_derived_access_token/3`. `validate!/1` refuses a store that lacks a
+  required callback, naming it.
   Stores implement transitions; core decides whether a presentation is a
   replay and whether to revoke a refresh family. `finish/2` reports concurrent
   revocation in its atomic transition. A persistent store may conservatively deny
@@ -87,10 +88,29 @@ defmodule Attesto.CodeStore do
   @callback record_access_token_for_code(code_hash(), String.t(), integer()) :: :ok
   @doc "Atomically revoke a code's token linkage, including later linkage; absent codes are a no-op."
   @callback revoke_access_token_for_code(code_hash()) :: :ok
-  @doc "Atomically revoke token linkages for redeemed codes belonging to a refresh family."
+  @doc """
+  Atomically revoke the access tokens of a refresh family: the token linked to
+  each redeemed code of the family, and every token linked by
+  `record_family_access_token/3` or `record_derived_access_token/3`.
+  """
   @callback revoke_family_access_tokens(String.t()) :: :ok
   @doc "Read whether an unexpired linked token is revoked. Never writes."
   @callback access_token_revoked?(String.t()) :: boolean()
+  @doc """
+  OPTIONAL. Link an access token minted from refresh family `family_id`, for
+  example at refresh, so that `revoke_family_access_tokens/1` revokes it. A token
+  linked to a family that is already revoked is revoked at once. `expires_at`
+  is the token's expiry in unix seconds; the link may be dropped after it.
+  """
+  @callback record_family_access_token(String.t(), String.t(), integer()) :: :ok
+  @doc """
+  OPTIONAL. Link an access token derived from the token `parent_jti`, for
+  example by token exchange, to the parent's family, so that
+  `revoke_family_access_tokens/1` revokes both. A no-op when the parent has no
+  family link; revoked at once when the parent is revoked.
+  """
+  @callback record_derived_access_token(String.t(), String.t(), integer()) :: :ok
+  @optional_callbacks record_family_access_token: 3, record_derived_access_token: 3
 
   @doc "Validate a redemption record's required fields; malformed records raise without writes."
   @spec validate_redemption!(redemption()) :: :ok
@@ -108,8 +128,9 @@ defmodule Attesto.CodeStore do
   @spec validate!(module()) :: :ok
   def validate!(store) do
     Code.ensure_loaded!(store)
+    required = __MODULE__.behaviour_info(:callbacks) -- __MODULE__.behaviour_info(:optional_callbacks)
 
-    for {name, arity} <- __MODULE__.behaviour_info(:callbacks) do
+    for {name, arity} <- required do
       if !function_exported?(store, name, arity) do
         raise ArgumentError, "#{inspect(store)} must implement Attesto.CodeStore.#{name}/#{arity}"
       end

@@ -72,7 +72,9 @@ defmodule Attesto.Test.CodeStoreContract do
     quote do
       test "all required callbacks are implemented" do
         assert :ok = Attesto.CodeStore.validate!(@contract_store)
-        assert Attesto.CodeStore.behaviour_info(:optional_callbacks) == []
+
+        assert Enum.sort(Attesto.CodeStore.behaviour_info(:optional_callbacks)) ==
+                 [record_derived_access_token: 3, record_family_access_token: 3]
       end
 
       test "read is non-writing in every state and bindings remain immutable" do
@@ -199,6 +201,34 @@ defmodule Attesto.Test.CodeStoreContract do
         refute @contract_store.access_token_revoked?(entry.code_hash)
         :ok = @contract_store.revoke_family_access_tokens("contract-family")
         assert @contract_store.access_token_revoked?(entry.code_hash)
+      end
+
+      # The link callbacks are optional; a store that implements them must
+      # revoke every linked token with its family.
+      test "tokens linked to a family are revoked with it, when the store links tokens" do
+        if function_exported?(@contract_store, :record_family_access_token, 3) and
+             function_exported?(@contract_store, :record_derived_access_token, 3) do
+          entry = contract_code_record()
+          :ok = @contract_store.put(entry)
+          :ok = @contract_store.claim(entry.code_hash)
+          :ok = @contract_store.record_access_token_for_code(entry.code_hash, entry.code_hash, entry.expires_at)
+          {:ok, _} = @contract_store.finish(entry.code_hash, contract_redemption())
+          expires_at = System.system_time(:second) + 600
+          :ok = @contract_store.record_family_access_token("contract-family", "refreshed", expires_at)
+          :ok = @contract_store.record_derived_access_token(entry.code_hash, "derived", expires_at)
+          :ok = @contract_store.record_derived_access_token("unlinked", "orphan", expires_at)
+          :ok = @contract_store.record_family_access_token("other-family", "other", expires_at)
+          refute @contract_store.access_token_revoked?("refreshed")
+
+          :ok = @contract_store.revoke_family_access_tokens("contract-family")
+
+          assert @contract_store.access_token_revoked?("refreshed")
+          assert @contract_store.access_token_revoked?("derived")
+          refute @contract_store.access_token_revoked?("orphan")
+          refute @contract_store.access_token_revoked?("other")
+          :ok = @contract_store.record_family_access_token("contract-family", "late", expires_at)
+          assert @contract_store.access_token_revoked?("late")
+        end
       end
     end
   end

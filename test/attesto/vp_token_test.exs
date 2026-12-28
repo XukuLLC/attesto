@@ -1242,4 +1242,44 @@ defmodule Attesto.VpTokenTest do
     assert {:error, _} = VpToken.verify(%{"id" => [presentation]}, opts)
     assert {:ok, _} = VpToken.verify(%{"id" => [presentation]}, Keyword.put(opts, :resolve_status, false))
   end
+
+  describe ":key_binding_algs" do
+    defp es384_presentation do
+      {issuer_pem, issuer_jwk} = keypair()
+      {holder_pem, holder_jwk} = keypair({:ec, "P-384"})
+      now = 1_700_000_000
+
+      vc =
+        SdJwtVc.issue([iss: "https://issuer.example", vct: "identity", pem: issuer_pem],
+          claims: %{"given_name" => "Alice"},
+          cnf: %{"jwk" => holder_jwk},
+          iat: now
+        )
+
+      kb =
+        JWS.sign_compact(holder_pem, %{"alg" => "ES384", "typ" => "kb+jwt"}, %{
+          "nonce" => "nonce-1",
+          "aud" => "client-1",
+          "iat" => now,
+          "sd_hash" => hash(vc)
+        })
+
+      %{presentation: vc <> kb, issuer_jwk: issuer_jwk, now: now}
+    end
+
+    defp verify_es384(extra) do
+      ctx = es384_presentation()
+
+      VpToken.verify(
+        %{"id" => [ctx.presentation]},
+        [nonce: "nonce-1", audience: "client-1", issuer_jwks: ctx.issuer_jwk, now: ctx.now] ++ extra
+      )
+    end
+
+    test "limits the key-binding JWT algorithm" do
+      assert {:ok, _} = verify_es384([])
+      assert {:error, _} = verify_es384(key_binding_algs: ["ES256"])
+      assert {:ok, _} = verify_es384(key_binding_algs: ["ES256", "ES384"])
+    end
+  end
 end
