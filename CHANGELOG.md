@@ -6,6 +6,22 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [Unreleased]
+
+### Behavior change
+
+- `Attesto.Scope.new_catalog/2` raises `ArgumentError` when a `:hierarchy` key
+  is a wildcard grant form, `*` or `<resource>.*`. Before, such a key was
+  accepted and `grants_all?/3` and `grants?/3` disagreed: with
+  `%{"webhooks.*" => ["admin.delete"]}`, a credential holding `webhooks.*`
+  satisfied `grants_all?(catalog, granted, ["admin.delete"])` but not
+  `grants?(catalog, granted, "admin.delete")`. A `*` key had no effect, since
+  the full wildcard already grants every catalog entry. After, both keys are
+  refused when the catalog is built. `Attesto.Plug.RequireScopes` and
+  `Attesto.Plug.ResourceScopes` build their catalog in `init/1`, so a wildcard
+  `:scope_hierarchy` key now fails when the plug is initialized. A host that
+  relied on such a key grants the implied scopes directly instead.
+
 ## [2.42.0] - 2026-12-24
 
 ### Security

@@ -75,7 +75,9 @@ defmodule Attesto.Scope do
 
     * `:hierarchy` - an optional map of `broader_scope => [narrower_scopes]`
       describing scope implication (for example `%{"mcp:admin" => ["mcp:tools:read"]}`).
-      Implication is closed transitively in a cycle-safe manner.
+      Implication is closed transitively in a cycle-safe manner. A broader
+      scope may not be a wildcard grant form, `*` or `<resource>.*`: raises
+      `ArgumentError`.
   """
   @spec new_catalog([String.t()], keyword()) :: t()
   def new_catalog(scopes, opts \\ []) when is_list(scopes) and is_list(opts) do
@@ -337,6 +339,15 @@ defmodule Attesto.Scope do
                 "Attesto.Scope :hierarchy must map valid scope tokens to non-empty lists of valid scope tokens"
         end
 
+        # grants_all?/3 applied the hierarchy to a granted resource wildcard
+        # and grants?/3 did not, so the two disagreed. The full wildcard
+        # already grants every catalog entry, so a key for it can add nothing.
+        if wildcard_grant_form?(broad) do
+          raise ArgumentError,
+                "Attesto.Scope :hierarchy keys must be concrete scopes, not the wildcard " <>
+                  "grant form #{inspect(broad)}"
+        end
+
       _other ->
         raise ArgumentError, "Attesto.Scope :hierarchy entries must be {broad_scope, narrower_scopes}"
     end)
@@ -383,6 +394,9 @@ defmodule Attesto.Scope do
   end
 
   defp parse_resource_wildcard(_catalog, _), do: :error
+
+  defp wildcard_grant_form?(@full_wildcard), do: true
+  defp wildcard_grant_form?(scope), do: match?([resource, "*"] when resource != "", String.split(scope, "."))
 
   defp scope_resource(scope) when is_binary(scope) do
     scope |> String.split(".", parts: 2) |> hd()

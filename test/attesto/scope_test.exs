@@ -405,6 +405,76 @@ defmodule Attesto.ScopeTest do
     end
   end
 
+  describe "hierarchy" do
+    test "a broader scope grants its narrower scopes, transitively" do
+      catalog =
+        Scope.new_catalog(["admin.all", "docs.write", "docs.read"],
+          hierarchy: %{"admin.all" => ["docs.write"], "docs.write" => ["docs.read"]}
+        )
+
+      assert Scope.grants?(catalog, ["admin.all"], "docs.read")
+      assert Scope.grants_all?(catalog, ["admin.all"], ["docs.write", "docs.read"])
+      refute Scope.grants?(catalog, ["docs.read"], "docs.write")
+    end
+
+    test "rejects a resource wildcard or the full wildcard as a broader scope" do
+      for key <- ["webhooks.*", "ghost.*", "*"] do
+        assert_raise ArgumentError, ~r/keys must be concrete scopes/, fn ->
+          Scope.new_catalog(["webhooks.read", "admin.delete"], hierarchy: %{key => ["admin.delete"]})
+        end
+      end
+    end
+
+    test "still accepts a broader scope that only contains a star" do
+      catalog = Scope.new_catalog(["admin.delete"], hierarchy: %{"admin*" => ["admin.delete"]})
+      assert Scope.grants?(catalog, ["admin*"], "admin.delete")
+      assert Scope.grants_all?(catalog, ["admin*"], ["admin.delete"])
+    end
+
+    # The wildcard key used to make grants_all?/3 grant a scope grants?/3
+    # refused. Generate keys in every form, and draw granted and required
+    # scopes from the hierarchy so its keys and implied scopes are exercised.
+    property "grants_all?/3 agrees with grants?/3 for every catalog new_catalog/2 accepts" do
+      resources = member_of(["webhooks", "admin", "docs", "ghost"])
+      scope = map({resources, member_of(["read", "write", "delete"])}, fn {r, a} -> r <> "." <> a end)
+      grant = one_of([scope, map(resources, &(&1 <> ".*")), constant("*")])
+
+      check all(
+              entries <- list_of(scope, max_length: 6),
+              hierarchy <- map_of(grant, list_of(scope, min_length: 1, max_length: 3), max_length: 3),
+              granted <- list_of(one_of([grant, member_of(["*" | Map.keys(hierarchy)])]), max_length: 4),
+              required <-
+                list_of(one_of([scope, member_of(["docs.read" | Enum.concat(Map.values(hierarchy))])]),
+                  min_length: 1,
+                  max_length: 4
+                ),
+              max_runs: 1_000
+            ) do
+        # Catalog every required scope, and the resource of every wildcard key.
+        key_resources = for key <- Map.keys(hierarchy), key != "*", do: key |> String.split(".") |> hd()
+        catalog_entries = entries ++ required ++ Enum.map(key_resources, &(&1 <> ".read"))
+
+        built =
+          try do
+            {:ok, Scope.new_catalog(catalog_entries, hierarchy: hierarchy)}
+          rescue
+            error in ArgumentError -> {:error, error}
+          end
+
+        case built do
+          {:error, _error} ->
+            assert Enum.any?(Map.keys(hierarchy), &(&1 == "*" or String.ends_with?(&1, ".*")))
+
+          {:ok, catalog} ->
+            assert Scope.grants_all?(catalog, granted, required) ==
+                     Enum.all?(required, &Scope.grants?(catalog, granted, &1)),
+                   "mismatch: entries=#{inspect(catalog_entries)} hierarchy=#{inspect(hierarchy)} " <>
+                     "granted=#{inspect(granted)} required=#{inspect(required)}"
+        end
+      end
+    end
+  end
+
   describe "grants_all?/3 — indexed form equivalence and complexity" do
     setup do
       %{catalog: Scope.new_catalog(Enum.map(1..200, &"res#{&1}.read") ++ Enum.map(1..200, &"res#{&1}.write"))}
