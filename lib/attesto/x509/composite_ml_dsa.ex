@@ -1,7 +1,7 @@
 defmodule Attesto.X509.CompositeMLDSA do
   @moduledoc false
 
-  alias Attesto.Key
+  alias Attesto.CompositeMLDSA, as: Composite
   alias Attesto.OpenSSLPort
   alias Attesto.X509
 
@@ -19,13 +19,10 @@ defmodule Attesto.X509.CompositeMLDSA do
     @records[:SubjectPublicKeyInfo]
   )
 
-  @prefix "CompositeAlgorithmSignatures2025"
   @openssl_timeout 5_000
   @max_openssl_output 16_384
-  @rsa_encryption_oid {1, 2, 840, 113_549, 1, 1, 1}
   @rsa_pss_oid {1, 2, 840, 113_549, 1, 1, 10}
   @mgf1_oid {1, 2, 840, 113_549, 1, 1, 8}
-  @ec_public_key_oid {1, 2, 840, 10_045, 2, 1}
   @sha256_oid {2, 16, 840, 1, 101, 3, 4, 2, 1}
   @sha384_oid {2, 16, 840, 1, 101, 3, 4, 2, 2}
   @sha512_oid {2, 16, 840, 1, 101, 3, 4, 2, 3}
@@ -35,76 +32,7 @@ defmodule Attesto.X509.CompositeMLDSA do
   @mldsa65_oid {2, 16, 840, 1, 101, 3, 4, 3, 18}
   @mldsa87_oid {2, 16, 840, 1, 101, 3, 4, 3, 19}
 
-  @mldsa %{
-    mldsa44: %{oid: {2, 16, 840, 1, 101, 3, 4, 3, 17}, public_bytes: 1312, signature_bytes: 2420},
-    mldsa65: %{oid: {2, 16, 840, 1, 101, 3, 4, 3, 18}, public_bytes: 1952, signature_bytes: 3309},
-    mldsa87: %{oid: {2, 16, 840, 1, 101, 3, 4, 3, 19}, public_bytes: 2592, signature_bytes: 4627}
-  }
-
-  @p256 {1, 2, 840, 10_045, 3, 1, 7}
-  @p384 {1, 3, 132, 0, 34}
-  @p521 {1, 3, 132, 0, 35}
-  @bp256 {1, 3, 36, 3, 3, 2, 8, 1, 1, 7}
-  @bp384 {1, 3, 36, 3, 3, 2, 8, 1, 1, 11}
-
-  @algorithms %{
-    {1, 3, 6, 1, 5, 5, 7, 6, 37} =>
-      {:algorithm, "MLDSA44-RSA2048-PSS-SHA256", "COMPSIG-MLDSA44-RSA2048-PSS-SHA256", :sha256, :mldsa44,
-       {:rsa_pss, 2048, :sha256, 32}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 38} =>
-      {:algorithm, "MLDSA44-RSA2048-PKCS15-SHA256", "COMPSIG-MLDSA44-RSA2048-PKCS15-SHA256", :sha256, :mldsa44,
-       {:rsa_pkcs1, 2048, :sha256}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 39} =>
-      {:algorithm, "MLDSA44-Ed25519-SHA512", "COMPSIG-MLDSA44-Ed25519-SHA512", :sha512, :mldsa44,
-       {:eddsa, :ed25519, 32, 64}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 40} =>
-      {:algorithm, "MLDSA44-ECDSA-P256-SHA256", "COMPSIG-MLDSA44-ECDSA-P256-SHA256", :sha256, :mldsa44,
-       {:ecdsa, @p256, :secp256r1, 65, :sha256}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 41} =>
-      {:algorithm, "MLDSA65-RSA3072-PSS-SHA512", "COMPSIG-MLDSA65-RSA3072-PSS-SHA512", :sha512, :mldsa65,
-       {:rsa_pss, 3072, :sha256, 32}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 42} =>
-      {:algorithm, "MLDSA65-RSA3072-PKCS15-SHA512", "COMPSIG-MLDSA65-RSA3072-PKCS15-SHA512", :sha512, :mldsa65,
-       {:rsa_pkcs1, 3072, :sha256}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 43} =>
-      {:algorithm, "MLDSA65-RSA4096-PSS-SHA512", "COMPSIG-MLDSA65-RSA4096-PSS-SHA512", :sha512, :mldsa65,
-       {:rsa_pss, 4096, :sha384, 48}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 44} =>
-      {:algorithm, "MLDSA65-RSA4096-PKCS15-SHA512", "COMPSIG-MLDSA65-RSA4096-PKCS15-SHA512", :sha512, :mldsa65,
-       {:rsa_pkcs1, 4096, :sha384}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 45} =>
-      {:algorithm, "MLDSA65-ECDSA-P256-SHA512", "COMPSIG-MLDSA65-ECDSA-P256-SHA512", :sha512, :mldsa65,
-       {:ecdsa, @p256, :secp256r1, 65, :sha256}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 46} =>
-      {:algorithm, "MLDSA65-ECDSA-P384-SHA512", "COMPSIG-MLDSA65-ECDSA-P384-SHA512", :sha512, :mldsa65,
-       {:ecdsa, @p384, :secp384r1, 97, :sha384}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 47} =>
-      {:algorithm, "MLDSA65-ECDSA-brainpoolP256r1-SHA512", "COMPSIG-MLDSA65-ECDSA-BP256-SHA512", :sha512, :mldsa65,
-       {:ecdsa, @bp256, :brainpoolP256r1, 65, :sha256}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 48} =>
-      {:algorithm, "MLDSA65-Ed25519-SHA512", "COMPSIG-MLDSA65-Ed25519-SHA512", :sha512, :mldsa65,
-       {:eddsa, :ed25519, 32, 64}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 49} =>
-      {:algorithm, "MLDSA87-ECDSA-P384-SHA512", "COMPSIG-MLDSA87-ECDSA-P384-SHA512", :sha512, :mldsa87,
-       {:ecdsa, @p384, :secp384r1, 97, :sha384}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 50} =>
-      {:algorithm, "MLDSA87-ECDSA-brainpoolP384r1-SHA512", "COMPSIG-MLDSA87-ECDSA-BP384-SHA512", :sha512, :mldsa87,
-       {:ecdsa, @bp384, :brainpoolP384r1, 97, :sha384}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 51} =>
-      {:algorithm, "MLDSA87-Ed448-SHAKE256", "COMPSIG-MLDSA87-Ed448-SHAKE256", :shake256_64, :mldsa87,
-       {:eddsa, :ed448, 57, 114}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 52} =>
-      {:algorithm, "MLDSA87-RSA3072-PSS-SHA512", "COMPSIG-MLDSA87-RSA3072-PSS-SHA512", :sha512, :mldsa87,
-       {:rsa_pss, 3072, :sha256, 32}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 53} =>
-      {:algorithm, "MLDSA87-RSA4096-PSS-SHA512", "COMPSIG-MLDSA87-RSA4096-PSS-SHA512", :sha512, :mldsa87,
-       {:rsa_pss, 4096, :sha384, 48}},
-    {1, 3, 6, 1, 5, 5, 7, 6, 54} =>
-      {:algorithm, "MLDSA87-ECDSA-P521-SHA512", "COMPSIG-MLDSA87-ECDSA-P521-SHA512", :sha512, :mldsa87,
-       {:ecdsa, @p521, :secp521r1, 133, :sha512}}
-  }
-
-  @oids Map.keys(@algorithms)
+  @oids Composite.oids()
 
   @type inspected_certificate :: %{
           der: binary(),
@@ -126,14 +54,14 @@ defmodule Attesto.X509.CompositeMLDSA do
   @spec verify(tuple(), binary(), binary(), binary(), binary(), String.t()) :: boolean()
   def verify(oid, message, signature, public_key, context, openssl) do
     with true <- valid_verification_inputs?(oid, message, signature, public_key, context, openssl),
-         metadata = Map.fetch!(@algorithms, oid),
-         {:ok, mldsa_public, traditional_public} <- split_public_key(metadata, public_key),
-         true <- valid_traditional_public_key?(metadata, traditional_public),
-         {:ok, mldsa_signature, traditional_signature} <- split_signature(metadata, signature),
-         true <- valid_traditional_signature?(metadata, traditional_signature) do
-      representative = message_representative(metadata, message, context)
+         {:ok, metadata} <- Composite.fetch(oid),
+         {:ok, mldsa_public, traditional_public} <- Composite.split_public_key(metadata, public_key),
+         true <- Composite.valid_traditional_public_key?(metadata, traditional_public),
+         {:ok, mldsa_signature, traditional_signature} <- Composite.split_signature(metadata, signature),
+         true <- Composite.valid_traditional_signature?(metadata, traditional_signature) do
+      representative = Composite.message_representative(metadata, message, context)
 
-      verify_traditional(metadata, representative, traditional_signature, traditional_public) and
+      Composite.verify_traditional(metadata, representative, traditional_signature, traditional_public) and
         verify_mldsa(metadata, representative, mldsa_signature, mldsa_public, openssl, openssl_deadline())
     else
       _ -> false
@@ -372,9 +300,9 @@ defmodule Attesto.X509.CompositeMLDSA do
          openssl,
          deadline
        ) do
-    message = message_representative(metadata, cert.tbs_der, "")
+    message = Composite.message_representative(metadata, cert.tbs_der, "")
 
-    verify_traditional(metadata, message, traditional_signature, traditional_public) and
+    Composite.verify_traditional(metadata, message, traditional_signature, traditional_public) and
       verify_mldsa(metadata, message, mldsa_signature, mldsa_public, openssl, deadline)
   end
 
@@ -391,9 +319,9 @@ defmodule Attesto.X509.CompositeMLDSA do
 
   defp inspect_subject(oid, parameters, public_key) when oid in @oids do
     with :asn1_NOVALUE <- parameters,
-         metadata = Map.fetch!(@algorithms, oid),
-         {:ok, mldsa_public, traditional_public} <- split_public_key(metadata, public_key),
-         true <- valid_traditional_public_key?(metadata, traditional_public) do
+         {:ok, metadata} <- Composite.fetch(oid),
+         {:ok, mldsa_public, traditional_public} <- Composite.split_public_key(metadata, public_key),
+         true <- Composite.valid_traditional_public_key?(metadata, traditional_public) do
       {:ok, {:composite, metadata, mldsa_public, traditional_public}}
     else
       _ -> :error
@@ -404,9 +332,9 @@ defmodule Attesto.X509.CompositeMLDSA do
 
   defp inspect_signature(oid, parameters, signature) when oid in @oids do
     with :asn1_NOVALUE <- parameters,
-         metadata = Map.fetch!(@algorithms, oid),
-         {:ok, mldsa_signature, traditional_signature} <- split_signature(metadata, signature),
-         true <- valid_traditional_signature?(metadata, traditional_signature) do
+         {:ok, metadata} <- Composite.fetch(oid),
+         {:ok, mldsa_signature, traditional_signature} <- Composite.split_signature(metadata, signature),
+         true <- Composite.valid_traditional_signature?(metadata, traditional_signature) do
       {:ok, {:composite, metadata, mldsa_signature, traditional_signature}}
     else
       _ -> :error
@@ -417,126 +345,6 @@ defmodule Attesto.X509.CompositeMLDSA do
 
   defp matching_parameters?(oid, outer, tbs) when oid in @oids, do: outer == :asn1_NOVALUE and tbs == :asn1_NOVALUE
   defp matching_parameters?(_oid, _outer, _tbs), do: true
-
-  defp split_public_key({:algorithm, _name, _label, _ph, mldsa, _traditional}, public_key) do
-    size = @mldsa[mldsa].public_bytes
-
-    case public_key do
-      <<mldsa_public::binary-size(^size), traditional_public::binary>> when traditional_public != "" ->
-        {:ok, mldsa_public, traditional_public}
-
-      _ ->
-        :error
-    end
-  end
-
-  defp split_signature({:algorithm, _name, _label, _ph, mldsa, _traditional}, signature) do
-    size = @mldsa[mldsa].signature_bytes
-
-    case signature do
-      <<mldsa_signature::binary-size(^size), traditional_signature::binary>> when traditional_signature != "" ->
-        {:ok, mldsa_signature, traditional_signature}
-
-      _ ->
-        :error
-    end
-  end
-
-  defp valid_traditional_public_key?({:algorithm, _, _, _, _, {:rsa_pss, bits, _, _}}, encoded),
-    do: valid_rsa_public_key?(encoded, bits)
-
-  defp valid_traditional_public_key?({:algorithm, _, _, _, _, {:rsa_pkcs1, bits, _}}, encoded),
-    do: valid_rsa_public_key?(encoded, bits)
-
-  defp valid_traditional_public_key?(
-         {:algorithm, _, _, _, _, {:ecdsa, _oid, curve, bytes, _digest}},
-         <<4, _::binary>> = encoded
-       ) do
-    byte_size(encoded) == bytes and curve in :crypto.supports(:curves) and valid_ec_point?(curve, encoded)
-  end
-
-  defp valid_traditional_public_key?({:algorithm, _, _, _, _, {:eddsa, curve, bytes, _signature_bytes}}, encoded),
-    do: byte_size(encoded) == bytes and Key.valid_edwards_public_key?(curve, encoded)
-
-  defp valid_traditional_public_key?(_metadata, _encoded), do: false
-
-  defp valid_rsa_public_key?(encoded, bits) do
-    with {:RSAPublicKey, modulus, 65_537} = key <- :public_key.der_decode(:RSAPublicKey, encoded),
-         true <- :public_key.der_encode(:RSAPublicKey, key) == encoded do
-      modulus >= Bitwise.bsl(1, bits - 1) and modulus < Bitwise.bsl(1, bits)
-    else
-      _ -> false
-    end
-  rescue
-    _ -> false
-  catch
-    _, _ -> false
-  end
-
-  defp valid_ec_point?(curve, <<4, coordinates::binary>>) do
-    # All supported RFC 10073 ECDSA curves are prime-field short Weierstrass
-    # curves with cofactor 1. Every affine (x, y) in [0, p - 1]^2 satisfying
-    # y^2 = x^3 + ax + b (mod p) is a valid non-infinity point in the subgroup.
-    # `apply/3` because Dialyzer's success typing for `:crypto.ec_curve/1`
-    # covers only binary-field curves; every curve passed here is prime-field.
-    # credo:disable-for-next-line Credo.Check.Refactor.Apply
-    curve_parameters = apply(:crypto, :ec_curve, [curve])
-
-    with {{:prime_field, prime_bytes}, {a_bytes, b_bytes, _seed}, _base, _order, cofactor} <- curve_parameters,
-         1 <- decode_cofactor(cofactor),
-         coord_size = byte_size(prime_bytes),
-         true <- byte_size(coordinates) == 2 * coord_size do
-      <<x_bytes::binary-size(^coord_size), y_bytes::binary-size(^coord_size)>> = coordinates
-      p = :binary.decode_unsigned(prime_bytes)
-      a = :binary.decode_unsigned(a_bytes)
-      b = :binary.decode_unsigned(b_bytes)
-      x = :binary.decode_unsigned(x_bytes)
-      y = :binary.decode_unsigned(y_bytes)
-      x < p and y < p and rem(y * y, p) == rem(x * x * x + a * x + b, p)
-    else
-      _ -> false
-    end
-  rescue
-    _ -> false
-  catch
-    _, _ -> false
-  end
-
-  defp valid_ec_point?(_curve, _encoded), do: false
-
-  defp decode_cofactor(cofactor) when is_binary(cofactor), do: :binary.decode_unsigned(cofactor)
-  defp decode_cofactor(cofactor) when is_integer(cofactor), do: cofactor
-  defp decode_cofactor(_cofactor), do: 0
-
-  defp valid_traditional_signature?({:algorithm, _, _, _, _, {:rsa_pss, bits, _, _}}, signature),
-    do: byte_size(signature) == div(bits, 8)
-
-  defp valid_traditional_signature?({:algorithm, _, _, _, _, {:rsa_pkcs1, bits, _}}, signature),
-    do: byte_size(signature) == div(bits, 8)
-
-  defp valid_traditional_signature?({:algorithm, _, _, _, _, {:ecdsa, _oid, _curve, _bytes, _digest}}, signature) do
-    with {:"ECDSA-Sig-Value", r, s} = value <- :public_key.der_decode(:"ECDSA-Sig-Value", signature),
-         true <- r > 0 and s > 0 do
-      :public_key.der_encode(:"ECDSA-Sig-Value", value) == signature
-    else
-      _ -> false
-    end
-  rescue
-    _ -> false
-  catch
-    _, _ -> false
-  end
-
-  defp valid_traditional_signature?({:algorithm, _, _, _, _, {:eddsa, _curve, _bytes, signature_bytes}}, signature),
-    do: byte_size(signature) == signature_bytes
-
-  defp message_representative({:algorithm, _name, label, ph, _mldsa, _traditional}, message, context) do
-    @prefix <> label <> <<byte_size(context)>> <> context <> prehash(ph, message)
-  end
-
-  defp prehash(:sha256, message), do: :crypto.hash(:sha256, message)
-  defp prehash(:sha512, message), do: :crypto.hash(:sha512, message)
-  defp prehash(:shake256_64, message), do: :crypto.hash_xof(:shake256, message, 512)
 
   defp verify_mldsa(
          {:algorithm, _name, label, _ph, mldsa, _traditional},
@@ -651,80 +459,13 @@ defmodule Attesto.X509.CompositeMLDSA do
   end
 
   defp mldsa_spki(mldsa, public_key) do
-    oid = @mldsa[mldsa].oid
+    oid = Composite.mldsa_parameters(mldsa).oid
 
     :public_key.der_encode(
       :SubjectPublicKeyInfo,
       {:SubjectPublicKeyInfo, {:AlgorithmIdentifier, oid, :asn1_NOVALUE}, public_key}
     )
   end
-
-  defp verify_traditional(metadata, message, signature, public_key) do
-    key = decode_traditional_public_key(metadata, public_key)
-
-    case metadata do
-      {:algorithm, _, _, _, _, {:rsa_pss, _bits, digest, salt_length}} ->
-        :public_key.verify(message, digest, signature, key,
-          rsa_padding: :rsa_pkcs1_pss_padding,
-          rsa_mgf1_md: digest,
-          rsa_pss_saltlen: salt_length
-        )
-
-      {:algorithm, _, _, _, _, {:rsa_pkcs1, _bits, digest}} ->
-        :public_key.verify(message, digest, signature, key)
-
-      {:algorithm, _, _, _, _, {:ecdsa, _oid, _curve, _bytes, digest}} ->
-        :public_key.verify(message, digest, signature, key)
-
-      {:algorithm, _, _, _, _, {:eddsa, _curve, _bytes, _signature_bytes}} ->
-        :public_key.verify(message, :none, signature, key)
-    end
-  rescue
-    _ -> false
-  catch
-    _, _ -> false
-  end
-
-  defp decode_traditional_public_key(metadata, public_key) do
-    der = traditional_spki_der(metadata, public_key)
-    :public_key.pem_entry_decode({:SubjectPublicKeyInfo, der, :not_encrypted})
-  end
-
-  defp traditional_spki_der(metadata, public_key) do
-    metadata
-    |> traditional_spki(public_key, :decoded_parameters)
-    |> then(&:public_key.der_encode(:SubjectPublicKeyInfo, &1))
-  rescue
-    _ ->
-      metadata
-      |> traditional_spki(public_key, :encoded_parameters)
-      |> then(&:public_key.der_encode(:SubjectPublicKeyInfo, &1))
-  end
-
-  defp traditional_spki({:algorithm, _, _, _, _, {:rsa_pss, _bits, _digest, _salt}}, public_key, _encoding),
-    do: {:SubjectPublicKeyInfo, {:AlgorithmIdentifier, @rsa_encryption_oid, :asn1_NOVALUE}, public_key}
-
-  defp traditional_spki({:algorithm, _, _, _, _, {:rsa_pkcs1, _bits, _digest}}, public_key, _encoding),
-    do: {:SubjectPublicKeyInfo, {:AlgorithmIdentifier, @rsa_encryption_oid, :asn1_NOVALUE}, public_key}
-
-  defp traditional_spki({:algorithm, _, _, _, _, {:ecdsa, curve_oid, _curve, _bytes, _digest}}, public_key, encoding) do
-    parameters = algorithm_parameters({:namedCurve, curve_oid}, encoding)
-    {:SubjectPublicKeyInfo, {:AlgorithmIdentifier, @ec_public_key_oid, parameters}, public_key}
-  end
-
-  defp traditional_spki({:algorithm, _, _, _, _, {:eddsa, :ed25519, _bytes, _signature_bytes}}, public_key, _encoding),
-    do: {:SubjectPublicKeyInfo, {:AlgorithmIdentifier, @ed25519_oid, :asn1_NOVALUE}, public_key}
-
-  defp traditional_spki({:algorithm, _, _, _, _, {:eddsa, :ed448, _bytes, _signature_bytes}}, public_key, _encoding),
-    do: {:SubjectPublicKeyInfo, {:AlgorithmIdentifier, @ed448_oid, :asn1_NOVALUE}, public_key}
-
-  defp algorithm_parameters(parameters, :decoded_parameters), do: parameters
-
-  defp algorithm_parameters({:namedCurve, oid}, :encoded_parameters),
-    do: :public_key.der_encode(:EcpkParameters, {:namedCurve, oid})
-
-  defp algorithm_parameters(parameters, :encoded_parameters),
-    do: :public_key.der_encode(:"RSASSA-PSS-params", parameters)
 
   defp surrogate_certificate(der, _plain, :classical, :classical, _algorithm_tags), do: {:ok, der}
 
@@ -738,7 +479,7 @@ defmodule Attesto.X509.CompositeMLDSA do
           tbs_certificate(tbs, :subjectPublicKeyInfo)
 
         {:composite, metadata, _mldsa, traditional} ->
-          traditional_spki(metadata, traditional, parameter_encoding)
+          Composite.traditional_spki(metadata, traditional, parameter_encoding)
       end
 
     {surrogate_tbs_algorithm, surrogate_outer_algorithm, surrogate_signature} =
@@ -779,7 +520,10 @@ defmodule Attesto.X509.CompositeMLDSA do
   end
 
   defp signature_parameters(:asn1_NOVALUE, _tag), do: :asn1_NOVALUE
-  defp signature_parameters(parameters, :AlgorithmIdentifier), do: algorithm_parameters(parameters, :encoded_parameters)
+
+  defp signature_parameters(parameters, :AlgorithmIdentifier),
+    do: Composite.algorithm_parameters(parameters, :encoded_parameters)
+
   defp signature_parameters(parameters, _tag), do: parameters
 
   defp traditional_signature_algorithm({:algorithm, _, _, _, _, {:rsa_pss, _bits, digest, salt_length}}) do

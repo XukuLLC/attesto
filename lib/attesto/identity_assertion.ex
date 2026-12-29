@@ -383,7 +383,7 @@ defmodule Attesto.IdentityAssertion do
 
   @doc """
   Sign an Identity Assertion JWT Authorization Grant as a trust domain A
-  authorization server (`draft-ietf-oauth-identity-chaining-17` / RFC 10092;
+  authorization server (RFC 10092;
   `draft-ietf-oauth-identity-assertion-authz-grant-06`).
 
   Options:

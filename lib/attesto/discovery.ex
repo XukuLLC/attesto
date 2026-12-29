@@ -161,7 +161,7 @@ defmodule Attesto.Discovery do
       advertising whether the server dereferences an HTTPS `client_id` URL to a
       client metadata document; included only if given.
     * `:identity_chaining_requested_token_types_supported`
-      (`draft-ietf-oauth-identity-chaining-17` §3, RFC 10092) - a list of
+      (RFC 10092 §3) - a list of
       requested token type URIs supported at the token exchange endpoint;
       included only if given.
     * `:backchannel_authentication_endpoint`,

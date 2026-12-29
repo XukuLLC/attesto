@@ -590,6 +590,157 @@ defmodule Attesto.IntrospectionTest do
     end
   end
 
+  describe "introspect/3 - :code_store revocation (RFC 9700 §4.13)" do
+    defmodule RevocationCodeStore do
+      @moduledoc false
+      @behaviour Attesto.CodeStore
+
+      @impl true
+      def access_token_revoked?(jti) do
+        case Process.get({__MODULE__, :state}) do
+          {:revoked, revoked_jtis} -> jti in revoked_jtis
+          {:return, value} -> value
+          {:raise, value} -> raise RuntimeError, value
+          {:throw, value} -> throw(value)
+          {:exit, value} -> exit(value)
+          nil -> false
+        end
+      end
+
+      @impl true
+      def put(_entry), do: :ok
+      @impl true
+      def read(_hash), do: :error
+      @impl true
+      def claim(_hash), do: :error
+      @impl true
+      def finish(_hash, _redemption), do: :error
+      @impl true
+      def flag_replay(_hash), do: :error
+      @impl true
+      def delete_unclaimed(_criteria), do: {:ok, 0}
+      @impl true
+      def record_access_token_for_code(_hash, _jti, _expires_at), do: :ok
+      @impl true
+      def revoke_access_token_for_code(_hash), do: :ok
+      @impl true
+      def revoke_family_access_tokens(_family_id), do: :ok
+    end
+
+    defmodule IncompleteCodeStore do
+      @moduledoc false
+      def access_token_revoked?(_jti), do: false
+    end
+
+    setup context do
+      handler = "attesto-introspection-code-store-#{inspect(context.test)}"
+      test_pid = self()
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:attesto, :introspection, :code_store_failed],
+          &__MODULE__.handle_introspection_store_failure/4,
+          test_pid
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+      now = 1_700_000_000
+      {:ok, %{access_token: jwt}} = Token.mint(context.config, client_principal(), now: now)
+      {:ok, jwt: jwt, now: now, jti: Introspection.introspect(context.config, jwt, now: now)["jti"]}
+    end
+
+    test "an unrevoked token stays active", %{config: config, jwt: jwt, now: now} do
+      Process.put({RevocationCodeStore, :state}, {:revoked, ["another-jti"]})
+
+      assert Introspection.introspect(config, jwt, now: now, code_store: RevocationCodeStore)["active"] == true
+      refute_received {:introspection_store_failure, _, _, _}
+    end
+
+    test "a token the code store reports revoked is inactive", %{config: config, jwt: jwt, now: now, jti: jti} do
+      Process.put({RevocationCodeStore, :state}, {:revoked, [jti]})
+
+      assert Introspection.introspect(config, jwt, now: now, code_store: RevocationCodeStore) ==
+               %{"active" => false}
+
+      assert Introspection.introspect(config, jwt, now: now)["active"] == true
+    end
+
+    test "a revoked token is inactive before the :authorize policy sees it", %{
+      config: config,
+      jwt: jwt,
+      now: now,
+      jti: jti
+    } do
+      Process.put({RevocationCodeStore, :state}, {:revoked, [jti]})
+      test_pid = self()
+
+      authorize = fn response ->
+        send(test_pid, {:authorize_called, response})
+        true
+      end
+
+      assert Introspection.introspect(config, jwt, now: now, code_store: RevocationCodeStore, authorize: authorize) ==
+               %{"active" => false}
+
+      refute_received {:authorize_called, _}
+    end
+
+    test "a non-boolean store return is inactive and reports a contract violation", %{
+      config: config,
+      jwt: jwt,
+      now: now
+    } do
+      Process.put({RevocationCodeStore, :state}, {:return, {:ok, "code-store-private-return"}})
+
+      assert Introspection.introspect(config, jwt, now: now, code_store: RevocationCodeStore) ==
+               %{"active" => false}
+
+      assert_received {:introspection_store_failure, [:attesto, :introspection, :code_store_failed], _,
+                       %{operation: :access_token_revoked?, reason: :store_contract_violation} = metadata}
+
+      refute inspect(metadata) =~ "code-store-private"
+    end
+
+    test "store raise, throw, and exit are inactive with bounded reasons", %{config: config, jwt: jwt, now: now} do
+      for {fault, expected_reason, private_value} <- [
+            {:raise, :store_raised, "code-store-private-raise"},
+            {:throw, :store_threw, {:code_store_throw, "code-store-private-throw"}},
+            {:exit, :store_exited, {:code_store_exit, "code-store-private-exit"}}
+          ] do
+        Process.put({RevocationCodeStore, :state}, {fault, private_value})
+
+        assert Introspection.introspect(config, jwt, now: now, code_store: RevocationCodeStore) ==
+                 %{"active" => false}
+
+        assert_received {:introspection_store_failure, [:attesto, :introspection, :code_store_failed], _,
+                         %{operation: :access_token_revoked?, reason: ^expected_reason} = metadata}
+
+        refute inspect(metadata) =~ "code-store-private"
+      end
+    end
+
+    test "a token that fails verification never reaches the code store", %{config: config} do
+      now = 1_700_000_000
+      Process.put({RevocationCodeStore, :state}, {:raise, "must not be called"})
+
+      assert Introspection.introspect(config, "not-a-jwt", now: now, code_store: RevocationCodeStore) ==
+               %{"active" => false}
+
+      refute_received {:introspection_store_failure, _, _, _}
+    end
+
+    test "a value that is not a code store module raises", %{config: config, jwt: jwt, now: now} do
+      assert_raise ArgumentError, ~r/must implement Attesto.CodeStore/, fn ->
+        Introspection.introspect(config, jwt, now: now, code_store: IncompleteCodeStore)
+      end
+
+      assert_raise ArgumentError, ~r/:code_store must be/, fn ->
+        Introspection.introspect(config, jwt, now: now, code_store: "Elixir.SomeStore")
+      end
+    end
+  end
+
   @doc false
   def handle_introspection_store_failure(event, measurements, metadata, test_pid) do
     send(test_pid, {:introspection_store_failure, event, measurements, metadata})

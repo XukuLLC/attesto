@@ -24,4 +24,11 @@ hpke_excludes =
       not Enum.all?(Attesto.HPKE.kems(), &Attesto.HPKE.supported?(&1, operation)),
       do: tag
 
-ExUnit.start(exclude: [:fuzz | hpke_excludes])
+# The experimental composite ML-DSA JWS suite needs ML-DSA with a context
+# string and seed key generation in `:crypto` (OTP 29.2).
+composite_excludes =
+  if Enum.all?(Attesto.JWS.CompositeMLDSA.algorithms(), &Attesto.JWS.CompositeMLDSA.supported?/1),
+    do: [],
+    else: [:composite_mldsa]
+
+ExUnit.start(exclude: [:fuzz | hpke_excludes ++ composite_excludes])
