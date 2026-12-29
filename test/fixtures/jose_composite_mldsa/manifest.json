@@ -1,0 +1,9 @@
+{
+  "jose-vectors.json": {
+    "description": "Appendix A.1 of draft-ietf-jose-pq-composite-sigs-07: component private keys, AKP JWK, compact JWS and raw intermediate values per JOSE algorithm",
+    "source": "https://www.ietf.org/archive/id/draft-ietf-jose-pq-composite-sigs-07.txt",
+    "source_sha256": "a107fdac2cd2bf4e819daaa37604ed5ef418c29663b20059e74e2441a837d563",
+    "generator": "test/support/python/extract_jose_composite_vectors.py",
+    "sha256": "eb074b806a32d7d36843a51a737e9b1c103a8d7c07c1e3aa4b30ed855abad11d"
+  }
+}

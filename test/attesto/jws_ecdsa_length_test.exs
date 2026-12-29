@@ -19,7 +19,7 @@ defmodule Attesto.JWSECDSALengthTest do
       assert {:ok, ^claims} = JWS.verify_strict(token, candidates)
 
       [header, payload, encoded] = String.split(token, ".")
-      {:ok, <<r::binary-size(half), s::binary-size(half)>>} = JWS.decode64(encoded)
+      {:ok, <<r::binary-size(^half), s::binary-size(^half)>>} = JWS.decode64(encoded)
 
       # Leading zero bytes leave both integers unchanged, so only the length
       # distinguishes these encodings from the canonical signature.

@@ -413,6 +413,65 @@ and draft-irtf-cfrg-concrete-hybrid-kems-03. `jwe_hpke_interop_test.exs`
 exchanges messages in both directions with the JavaScript `hpke` package when
 Node.js 24.7 or later is available.
 
+### Experimental: composite ML-DSA JWS
+
+`Attesto.JWS.CompositeMLDSA` implements the five JWS algorithms of
+[draft-ietf-jose-pq-composite-sigs-07](https://datatracker.ietf.org/doc/draft-ietf-jose-pq-composite-sigs/07/),
+the RFC 10073 Composite ML-DSA algorithms used in JOSE. Each signature is an
+ML-DSA signature and a traditional signature over the same message, and a
+verifier accepts it only when both verify:
+
+| `alg` | Components | Public key | Signature, at most |
+| --- | --- | --- | --- |
+| `ML-DSA-44-ES256` | ML-DSA-44, ECDSA P-256 | 1377 bytes | 2492 bytes |
+| `ML-DSA-65-ES256` | ML-DSA-65, ECDSA P-256 | 2017 bytes | 3381 bytes |
+| `ML-DSA-65-ES384` | ML-DSA-65, ECDSA P-384 | 2049 bytes | 3413 bytes |
+| `ML-DSA-87-ES384` | ML-DSA-87, ECDSA P-384 | 2689 bytes | 4731 bytes |
+| `ML-DSA-44-Ed25519` | ML-DSA-44, Ed25519 | 1344 bytes | 2484 bytes |
+
+This is an Internet-Draft, not a published standard, and the `alg` values are
+not final registry assignments. Use the module to test interoperability with a
+peer on the same revision. Do not advertise its algorithms in metadata. It is
+outside the 2.x compatibility contract. `Attesto.JWS`, `Attesto.SigningAlg`,
+keystores, DPoP, and the FAPI and HAIP profiles do not accept these
+algorithms; a composite key in a JWK Set is skipped like any key of an
+unsupported type, so classical verification against that set is unaffected.
+
+```elixir
+opts = [draft: "draft-ietf-jose-pq-composite-sigs-07"]
+{:ok, private_jwk} = Attesto.JWS.CompositeMLDSA.generate_key("ML-DSA-87-ES384", opts)
+{:ok, public_jwk} = Attesto.JWS.CompositeMLDSA.to_public(private_jwk)
+{:ok, compact} = Attesto.JWS.CompositeMLDSA.sign(private_jwk, "payload", %{"alg" => "ML-DSA-87-ES384"}, opts)
+{:ok, "payload", _header} = Attesto.JWS.CompositeMLDSA.verify(public_jwk, compact, opts)
+```
+
+- **The revision is named on every call**, as for the HPKE module:
+  `draft: "draft-ietf-jose-pq-composite-sigs-07"`, or
+  `{:error, :draft_opt_in_required}`.
+- **Keys are AKP JWKs bound to one algorithm.** `pub` is the ML-DSA public key
+  followed by the traditional public key; `priv` is the 32-byte ML-DSA seed
+  followed by the traditional private key (the draft's exact `ECPrivateKey`
+  form, or the Ed25519 private key). Signing recomputes both public keys from
+  `priv` and refuses a JWK whose `pub` does not match.
+- **Generate composite keys; never assemble them.** The draft forbids using a
+  component key anywhere else, including an existing EC or ML-DSA JWK.
+  `generate_key/2` creates both components.
+- **The caller picks the verification key.** `verify/3` takes one public JWK;
+  nothing in the protected header selects a key.
+- **ECDSA signatures are malleable.** A message can have more than one valid
+  composite signature. Identify a JWS by a signed claim such as `jti`, not by
+  its signature.
+- **OTP 29.2 is required.** The module uses `:crypto` only: ML-DSA with the
+  label as context string, and ML-DSA key generation from a seed, both new in
+  OTP 29.2 (linked to OpenSSL 3.5 or later). Elsewhere every call returns
+  `{:error, :unsupported}`; `Attesto.JWS.CompositeMLDSA.supported?/1` reports
+  what the running release can do. RFC 10073 certificate paths keep using the
+  OpenSSL executable described under [Certificates](#certificates).
+
+The test suite verifies every example of the draft's Appendix A.1, checks the
+thumbprint, key encodings and intermediate values each example carries, and
+signs with each example key.
+
 ## Rollout checklist
 
 - Record the runtime audit in deployment evidence without storing secrets.

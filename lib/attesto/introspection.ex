@@ -40,6 +40,12 @@ defmodule Attesto.Introspection do
       introspection must check that `aud` is present and matches its own
       identifier so it does not accept a refresh token as an access token.
 
+    * With a `:code_store`, an access token that passes verification is still
+      inactive when `c:Attesto.CodeStore.access_token_revoked?/1` reports its
+      `jti` revoked: authorization-code reuse containment (RFC 9700 §4.13) or
+      refresh-family revocation reached it. Introspection then agrees with a
+      resource server that checks the same store.
+
     * Anything else - a malformed token, a forged signature, an expired token,
       or one absent from the store - is reported inactive (`%{"active" => false}`),
       never an error: RFC 7662 §2.2 forbids a token-existence oracle.
@@ -48,7 +54,7 @@ defmodule Attesto.Introspection do
   unmatched hint still falls through to the other.
   """
 
-  alias Attesto.{Config, NumericDate, Record, RefreshToken, Scope, Secret, Token}
+  alias Attesto.{CodeStore, Config, NumericDate, Record, RefreshToken, Scope, Secret, Token}
 
   @inactive %{"active" => false}
 
@@ -60,6 +66,7 @@ defmodule Attesto.Introspection do
 
   @type opts :: [
           refresh_store: module() | nil,
+          code_store: module() | nil,
           token_type_hint: String.t() | nil,
           issuer: String.t() | nil,
           trusted_audiences: [String.t()] | (map() -> [String.t()]) | nil,
@@ -75,6 +82,15 @@ defmodule Attesto.Introspection do
 
     * `:refresh_store` - an `Attesto.RefreshStore` module to consult for opaque
       refresh tokens; when absent, only access tokens are introspected.
+    * `:code_store` - an `Attesto.CodeStore` module consulted for every
+      otherwise-active access token carrying a `jti`. A token the store
+      reports revoked is inactive. A store that raises, exits, throws, or
+      returns anything but a boolean also makes the token inactive and emits
+      `[:attesto, :introspection, :code_store_failed]`. Set it whenever the
+      deployment links access tokens in a code store; without it, a token
+      revoked by code reuse or family revocation introspects as active until
+      it expires. A value that is not a module implementing the behaviour
+      raises `ArgumentError`.
     * `:token_type_hint` - `"access_token"` or `"refresh_token"` (RFC 7662
       §2.1); reorders the attempts, never restricts them.
     * `:issuer` - the expected authorization-server issuer for refresh tokens.
@@ -109,6 +125,7 @@ defmodule Attesto.Introspection do
   @spec introspect(Config.t(), String.t(), opts()) :: response()
   def introspect(%Config{} = config, token, opts \\ []) when is_binary(token) and is_list(opts) do
     authorize = authorize_option!(opts)
+    code_store_option!(opts)
 
     opts
     |> ordered_attempts()
@@ -135,6 +152,19 @@ defmodule Attesto.Introspection do
       nil -> nil
       authorize when is_function(authorize, 1) -> authorize
       _invalid -> raise ArgumentError, ":authorize must be a one-argument function or nil"
+    end
+  end
+
+  defp code_store_option!(opts) do
+    case Keyword.get(opts, :code_store) do
+      nil ->
+        :ok
+
+      store when is_atom(store) ->
+        CodeStore.validate!(store)
+
+      _invalid ->
+        raise ArgumentError, ":code_store must be an Attesto.CodeStore module or nil"
     end
   end
 
@@ -165,10 +195,47 @@ defmodule Attesto.Introspection do
   # presenter and holds no proof key); the `cnf` shape is still validated and
   # the binding is echoed in the response for the resource server to check.
   defp access_token_response(%Config{} = config, token, opts) do
-    case Token.verify(config, token, verify_opts(opts)) do
-      {:ok, claims} -> rfc7662_response(claims)
-      {:error, _reason} -> nil
+    with {:ok, claims} <- Token.verify(config, token, verify_opts(opts)),
+         false <- access_token_revoked?(Keyword.get(opts, :code_store), claims) do
+      rfc7662_response(claims)
+    else
+      _inactive -> nil
     end
+  end
+
+  # RFC 9700 §4.13: a token contained by code reuse or refresh-family
+  # revocation stays verifiable until it expires; only the code store knows it
+  # is revoked. An unreadable revocation state is treated as revoked, and the
+  # fault is reported without the adapter's return value or exception.
+  defp access_token_revoked?(nil, _claims), do: false
+
+  defp access_token_revoked?(store, %{"jti" => jti}) when is_binary(jti) do
+    case call_code_store(store, jti) do
+      {:returned, revoked} when is_boolean(revoked) ->
+        revoked
+
+      {:returned, _unexpected} ->
+        report_code_store_failure(:store_contract_violation)
+
+      {:failed, reason} ->
+        report_code_store_failure(reason)
+    end
+  end
+
+  defp access_token_revoked?(_store, _claims), do: false
+
+  defp call_code_store(store, jti) do
+    {:returned, store.access_token_revoked?(jti)}
+  rescue
+    _exception -> {:failed, :store_raised}
+  catch
+    :throw, _value -> {:failed, :store_threw}
+    :exit, _value -> {:failed, :store_exited}
+  end
+
+  defp report_code_store_failure(reason) do
+    Attesto.Telemetry.introspection_code_store_failed(reason)
+    true
   end
 
   defp verify_opts(opts) do

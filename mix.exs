@@ -8,6 +8,7 @@ defmodule Attesto.MixProject do
   alias Attesto.DPoP.Proof
   alias Attesto.DPoP.ReplayCache
   alias Attesto.JWE.HPKE
+  alias Attesto.JWS.CompositeMLDSA
   alias Attesto.Keystore.Static
   alias Attesto.Keystore.StaticAKP
   alias Attesto.Plug.Authenticate
@@ -20,7 +21,7 @@ defmodule Attesto.MixProject do
   alias Attesto.Test.DPoPVerifier, as: TestDPoPVerifier
   alias Attesto.Test.LogMessages
 
-  @version "2.43.0"
+  @version "2.44.0"
   @url "https://github.com/XukuLLC/attesto"
   @maintainers ["Neil Berkman"]
 
@@ -179,7 +180,7 @@ defmodule Attesto.MixProject do
         Scopes: [Attesto.Scope],
         Metadata: [Attesto.JWKS, Attesto.Discovery],
         Keys: [Attesto.Keystore, Attesto.Signer, Static, StaticAKP, Attesto.Key, Attesto.Did],
-        Cryptography: [Attesto.MLDSA, Attesto.X509, Attesto.HPKE, HPKE],
+        Cryptography: [Attesto.MLDSA, Attesto.X509, Attesto.HPKE, HPKE, CompositeMLDSA],
         Observability: [Attesto.Telemetry, Attesto.CryptoAudit],
         Shared: [
           Attesto.Thumbprint,

@@ -441,7 +441,10 @@ defmodule Attesto.ScopeTest do
 
       check all(
               entries <- list_of(scope, max_length: 6),
-              hierarchy <- map_of(grant, list_of(scope, min_length: 1, max_length: 3), max_length: 3),
+              # Pairs collapse into a map: map_of/3 raises when the small key
+              # space yields repeated keys in a row.
+              pairs <- list_of({grant, list_of(scope, min_length: 1, max_length: 3)}, max_length: 3),
+              hierarchy = Map.new(pairs),
               granted <- list_of(one_of([grant, member_of(["*" | Map.keys(hierarchy)])]), max_length: 4),
               required <-
                 list_of(one_of([scope, member_of(["docs.read" | Enum.concat(Map.values(hierarchy))])]),

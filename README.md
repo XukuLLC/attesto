@@ -152,7 +152,7 @@ boundary, use the lower-level
 ```elixir
 def deps do
   [
-    {:attesto, "~> 2.43"}
+    {:attesto, "~> 2.44"}
   ]
 end
 ```
@@ -486,6 +486,12 @@ unchanged.
 JWE algorithms in draft-ietf-jose-hpke-pq-pqt-02, for interoperability
 testing. It runs only when a call names that draft revision. `Attesto.JWE`,
 credential encryption, and every profile default stay on ECDH-ES.
+
+`Attesto.JWS.CompositeMLDSA` is an experimental implementation of the composite
+ML-DSA JWS algorithms in draft-ietf-jose-pq-composite-sigs-07 (ML-DSA paired
+with ECDSA or Ed25519), under the same rule: every call names the draft
+revision, and `Attesto.JWS`, keystores and every profile default never select
+these algorithms.
 
 Use `mix attesto.crypto.audit` to inventory the running OTP/OpenSSL stack and
 read the [post-quantum deployment guide](guides/post_quantum.md) before enabling

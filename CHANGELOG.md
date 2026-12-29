@@ -6,6 +6,42 @@ functions and behaviour contracts remain compatible within 2.x where security
 permits; security and correctness fixes may tighten validation or derived
 defaults in a minor release.
 
+## [2.44.0] - 2026-12-28
+
+### Added
+
+- `Attesto.Introspection.introspect/3` takes `:code_store`, an
+  `Attesto.CodeStore` module. An access token that passes verification is
+  reported inactive when the store's `access_token_revoked?/1` reports its
+  `jti` revoked, as it does after authorization-code reuse or refresh-family
+  revocation. Before, core introspection reported such a token active until it
+  expired, while a resource server checking the same store refused it. A store
+  that raises, exits, throws or returns a non-boolean also makes the token
+  inactive and emits the new `[:attesto, :introspection, :code_store_failed]`
+  telemetry event, whose metadata carries only a bounded reason. The check
+  runs before the `:authorize` predicate.
+- Experimental `Attesto.JWS.CompositeMLDSA`: compact JWS with the composite
+  ML-DSA algorithms of draft-ietf-jose-pq-composite-sigs-07
+  (`ML-DSA-44-ES256`, `ML-DSA-65-ES256`, `ML-DSA-65-ES384`, `ML-DSA-87-ES384`
+  and `ML-DSA-44-Ed25519`), the RFC 10073 Composite ML-DSA algorithms in JOSE.
+  A signature verifies only when both its ML-DSA and its traditional component
+  verify. Keys are AKP JWKs whose `priv` is the ML-DSA seed followed by the
+  traditional private key in the draft's encoding. Every call names the
+  revision with `draft: "draft-ietf-jose-pq-composite-sigs-07"` and is refused
+  with `{:error, :draft_opt_in_required}` otherwise. `Attesto.JWS`,
+  `Attesto.SigningAlg`, keystores, DPoP, profile defaults and published
+  metadata are unchanged and never select these algorithms; a composite key in
+  a JWK Set is skipped as a key of an unsupported type. The module is outside
+  the 2.x compatibility contract while the draft is unpublished. It needs
+  OTP 29.2, whose `:crypto` accepts an ML-DSA context string and generates
+  ML-DSA keys from a seed, and returns `{:error, :unsupported}` on earlier
+  releases. See the [post-quantum deployment guide](guides/post_quantum.md).
+
+### Changed
+
+- Identity-chaining references cite RFC 10092 instead of
+  `draft-ietf-oauth-identity-chaining-17`; the RFC made no normative change.
+
 ## [2.43.0] - 2026-12-28
 
 ### Security

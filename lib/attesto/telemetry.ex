@@ -14,8 +14,8 @@ defmodule Attesto.Telemetry do
   unknown client, a wrong scope - these happen constantly in healthy
   traffic, and emitting them would bury the useful signals below in noise.
   Attesto also emits operational events when refresh rotation cannot commit,
-  recover, or read trustworthy state, and another when refresh introspection
-  cannot read its backing store reliably. Outbound connection attempts also
+  recover, or read trustworthy state, and others when introspection cannot
+  read its refresh store or code store reliably. Outbound connection attempts also
   emit an operational event. None of these implies theft.
 
   ## These are indicators, not verdicts
@@ -150,6 +150,20 @@ defmodule Attesto.Telemetry do
       `:store_threw`, or `:store_exited`. It never contains the adapter's
       return value, exception, or throw/exit value.
 
+  ### `[:attesto, :introspection, :code_store_failed]`
+
+  Access-token introspection with a `:code_store` could not read the
+  token's revocation state from that `Attesto.CodeStore`. The RFC 7662
+  response is `%{"active" => false}`: a token whose revocation state is
+  unknown is not reported active.
+
+  Metadata:
+
+    * `:operation` - currently always `:access_token_revoked?`.
+    * `:reason` - one of `:store_contract_violation`, `:store_raised`,
+      `:store_threw`, or `:store_exited`. It never contains the adapter's
+      return value, exception, or throw/exit value.
+
   ### `[:attesto, :dpop, :replay_detected]`
 
   A DPoP proof carried a `jti` the replay store had already recorded
@@ -235,6 +249,7 @@ defmodule Attesto.Telemetry do
           [:attesto, :refresh_token, :client_mismatch],
           [:attesto, :refresh_token, :rotation_state_failed],
           [:attesto, :introspection, :refresh_store_failed],
+          [:attesto, :introspection, :code_store_failed],
           [:attesto, :keystore, :verification_keys_failed],
           [:attesto, :dpop, :replay_detected],
           [:attesto, :token, :sender_constraint_mismatch]
@@ -254,6 +269,7 @@ defmodule Attesto.Telemetry do
   @refresh_token_client_mismatch [:attesto, :refresh_token, :client_mismatch]
   @refresh_token_rotation_state_failure [:attesto, :refresh_token, :rotation_state_failed]
   @introspection_refresh_store_failure [:attesto, :introspection, :refresh_store_failed]
+  @introspection_code_store_failure [:attesto, :introspection, :code_store_failed]
   @keystore_verification_keys_failure [:attesto, :keystore, :verification_keys_failed]
   @dpop_replay [:attesto, :dpop, :replay_detected]
   @sender_constraint_mismatch [:attesto, :token, :sender_constraint_mismatch]
@@ -268,6 +284,7 @@ defmodule Attesto.Telemetry do
       @refresh_token_client_mismatch,
       @refresh_token_rotation_state_failure,
       @introspection_refresh_store_failure,
+      @introspection_code_store_failure,
       @keystore_verification_keys_failure,
       @dpop_replay,
       @sender_constraint_mismatch
@@ -328,6 +345,13 @@ defmodule Attesto.Telemetry do
   def introspection_refresh_store_failed(reason)
       when reason in [:store_contract_violation, :store_raised, :store_threw, :store_exited] do
     emit(@introspection_refresh_store_failure, %{operation: :get, reason: reason})
+  end
+
+  @doc false
+  @spec introspection_code_store_failed(atom()) :: :ok
+  def introspection_code_store_failed(reason)
+      when reason in [:store_contract_violation, :store_raised, :store_threw, :store_exited] do
+    emit(@introspection_code_store_failure, %{operation: :access_token_revoked?, reason: reason})
   end
 
   @doc false
