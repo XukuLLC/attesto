@@ -142,13 +142,28 @@ defmodule Attesto.MixProject do
       extras: [
         "README.md",
         "CHANGELOG.md",
-        "guides/code_store_upgrade.md",
+        "guides/configuration.md",
+        "guides/resource_server.md",
+        "guides/authorization_server.md",
+        "guides/verifiable_credentials.md",
         "guides/post_quantum.md",
+        "guides/operations.md",
+        "guides/standards.md",
+        "guides/code_store_upgrade.md",
         "CONTRIBUTING.md",
         "LICENSE"
       ],
       groups_for_extras: [
-        Guides: ~r/guides\//,
+        Guides: [
+          "guides/configuration.md",
+          "guides/resource_server.md",
+          "guides/authorization_server.md",
+          "guides/verifiable_credentials.md",
+          "guides/post_quantum.md",
+          "guides/operations.md"
+        ],
+        Reference: ["guides/standards.md"],
+        Upgrading: ["guides/code_store_upgrade.md"],
         Changelog: ~r/CHANGELOG\.md/,
         Contributing: ~r/CONTRIBUTING\.md/,
         License: ~r/LICENSE/

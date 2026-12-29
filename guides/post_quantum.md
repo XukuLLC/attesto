@@ -8,6 +8,23 @@ PS256, ES256, and the Ed25519 form of EdDSA, not ML-DSA.
 This means a deployment can improve its cryptographic posture today without
 advertising a profile it does not satisfy.
 
+## What is available
+
+Every item below is off until a call or a config names it. The signing, DPoP,
+client, and FAPI 2.0 defaults stay classical.
+
+| Capability | How it is enabled |
+| --- | --- |
+| RFC 9964 ML-DSA JWS, AKP JWKs, JWKS publication | `post_quantum_signatures: true` in `Attesto.Config`, with an ML-DSA keystore |
+| RFC 9964 ML-DSA DPoP proofs | `post_quantum: true` on `Attesto.DPoP.verify_proof/2`, or the config flag with `Attesto.Plug.Authenticate` |
+| RFC 9881 ML-DSA certificate paths | `post_quantum: true` on `Attesto.X509.verify/2` |
+| RFC 10073 Composite ML-DSA certificate paths | `post_quantum: true` on `Attesto.X509.verify/2`, plus an OpenSSL 3.5 or later executable |
+| Post-quantum HPKE JWE (Internet-Draft, experimental) | `Attesto.JWE.HPKE`, with the draft revision named on every call |
+| Composite ML-DSA JWS (Internet-Draft, experimental) | `Attesto.JWS.CompositeMLDSA`, with the draft revision named on every call |
+
+RFC 10024 hybrid TLS key exchange is a property of the runtime and the
+deployment, not of Attesto; `mix attesto.crypto.audit` reports it.
+
 ## Recommended baseline
 
 1. Run Erlang/OTP **28.5 or later** (patched to at least 28.5.0.10 or 29.2 per
